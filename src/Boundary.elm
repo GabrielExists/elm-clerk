@@ -97,7 +97,7 @@ getSelectorFromTypeName (TypeName typeName) =
                     Err typeName
 
 
-getViewerFromTypeName : IdDict TypeName Elm.Expression -> TypeName -> Elm.Expression
+getViewerFromTypeName : IdDict TypeName Elm.Expression -> TypeName -> Result String Elm.Expression
 getViewerFromTypeName viewers ((TypeName typeNameString) as typeName) =
     if String.startsWith "Html " typeNameString || String.startsWith "Html.Html " typeNameString then
         Elm.value
@@ -105,18 +105,15 @@ getViewerFromTypeName viewers ((TypeName typeNameString) as typeName) =
             , name = "identity"
             , annotation = Nothing
             }
+            |> Ok
 
     else
         case IdDict.get typeName viewers of
             Just expression ->
-                expression
+                Ok expression
 
             _ ->
-                Elm.value
-                    { importFrom = [ "HostFunctions" ]
-                    , name = "missingViewer"
-                    , annotation = Nothing
-                    }
+                Err ("Couldn't find viewer for " ++ typeNameString)
 
 
 removeStartsWith : String -> String -> Maybe String
@@ -140,15 +137,23 @@ type alias InteractiveElement =
     }
 
 
-typeNodeMap : IdDict TypeName InteractiveElement
+typeNodeMap : Dict String InteractiveElement
 typeNodeMap =
     [ interactiveElementInt
     , interactiveElementChar
     , interactiveElementString
     ]
         |> List.map
-            (\x -> ( x.key, x ))
-        |> IdDict.fromList (\(TypeName name) -> name)
+            (\x ->
+                ( let
+                    (TypeName key) =
+                        x.key
+                  in
+                  key
+                , x
+                )
+            )
+        |> Dict.fromList
 
 
 interactiveElementInt : InteractiveElement

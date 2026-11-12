@@ -39,7 +39,7 @@ makeDeclarationSelections fullSource defaultViewersSource project =
             IdDict.empty (\(FunctionName name) -> name)
 
 
-makeDeclarationSelection : Elm.TypeInference.Project -> IdDict TypeName Elm.Expression -> List String -> Node Declaration -> Maybe ( FunctionName, Selection )
+makeDeclarationSelection : Elm.TypeInference.Project -> IdDict TypeName Elm.Expression -> List String -> Node Declaration -> Result (List String) ( FunctionName, Selection )
 makeDeclarationSelection project viewers userFileName declaration =
     case declaration |> Node.value |> extractNameFromDeclarationNode of
         Nothing ->
@@ -79,39 +79,32 @@ makeDeclarationSelection project viewers userFileName declaration =
                                 ( parameterSelections, parameterErrors ) =
                                     pairs |> List.map makeParameterSelection |> Result.MyExtra.collectBoth
 
-                                selectorsResult : Result String (List Elm.Expression)
-                                selectorsResult =
-                                    pairs
-                                        |> List.map
-                                            (\pair ->
-                                                Boundary.getSelectorFromTypeName (Tuple.second pair)
-                                            )
-                                        |> Result.Extra.combine
+                                viewerResult : Result String Elm.Expression
+                                viewerResult =
+                                    Boundary.getViewerFromTypeName viewers return
+
+                                combiner : Elm.Expression
+                                combiner =
+                                    getCombinerFromNumArgs (List.length pairs)
                             in
-                            case selectorsResult of
-                                Ok selectors ->
-                                    Elm.tuple (Elm.string name)
-                                        (Elm.apply
-                                            (getCombinerFromNumArgs
-                                                (List.length pairs)
-                                            )
-                                            (selectors
-                                                ++ [ Elm.value
-                                                        { importFrom = userFileName
-                                                        , name = name
-                                                        , annotation = Nothing
-                                                        }
-                                                   , Boundary.getViewerFromTypeName viewers return
-                                                   ]
-                                            )
-                                        )
+                            case ( viewerResult, List.concat parameterErrors ) of
+                                ( Ok viewer, [] ) ->
+                                    ( name
+                                    , { parameterSelections = parameterSelections
+                                      , viewer = viewer
+                                      , combiner = combiner
+                                      }
+                                    )
                                         |> Just
 
-                                Err missingType ->
-                                    Nothing
+                                ( Ok _, errors ) ->
+                                    errors |> Err
 
-                        _ ->
-                            Nothing
+                                ( Err viewerError, errors ) ->
+                                    viewerError :: errors |> Err
+
+                        Err (OutputError error) ->
+                            Err [ error ]
 
 
 makeParameterSelection : IdDict TypeName Elm.Expression -> ( a, TypeName ) -> Result (List String) ParameterSelection
