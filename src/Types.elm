@@ -1,6 +1,5 @@
 module Types exposing (..)
 
-import Boundary exposing (InteractiveElement)
 import Browser exposing (UrlRequest)
 import Browser.Navigation exposing (Key)
 import Element exposing (Element)
@@ -82,6 +81,13 @@ type alias Selection =
 type alias ParameterSelection =
     { selector : Elm.Expression
     , typeNode : InteractiveElement
+    }
+
+
+type alias InteractiveElement =
+    { key : TypeName
+    , conversion : RawInteractiveValue -> Result OutputError Value
+    , element : FunctionName -> ParameterName -> Maybe RawInteractiveValue -> Element FrontendMsg
     }
 
 

@@ -130,13 +130,6 @@ removeStartsWith needle haystack =
 -- This is the boundary between text written into an interactive text field and an interpreted value, ready for application
 
 
-type alias InteractiveElement =
-    { key : TypeName
-    , conversion : RawInteractiveValue -> Result OutputError Value
-    , element : FunctionName -> ParameterName -> Maybe RawInteractiveValue -> Element FrontendMsg
-    }
-
-
 typeNodeMap : Dict String InteractiveElement
 typeNodeMap =
     [ interactiveElementInt
