@@ -1,4 +1,4 @@
-module Result.MyExtra exposing (..)
+module Result.MyExtra exposing (collectBoth)
 
 {-| Combine a list of results into two lists, first containing all ok values, second containing all err values
 -}

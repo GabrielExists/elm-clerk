@@ -43,7 +43,7 @@ def main():
             r = requests.get("http://localhost:8000/", timeout=5)
             r.raise_for_status()
             if '"type": "compile-errors",' in r.text:
-                if True:
+                if False:
                     with open(path, "w") as file_handle:
                         file_handle.write(CLEARED_CONTENTS)
 

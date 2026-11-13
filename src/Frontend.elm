@@ -1,6 +1,6 @@
 module Frontend exposing (Model, app)
 
-import Boundary exposing (InteractiveElement, declarationTypeAnnotation)
+import Boundary exposing (declarationTypeAnnotation)
 import Browser exposing (UrlRequest(..))
 import Browser.Dom
 import Browser.Navigation as Nav
@@ -14,15 +14,21 @@ import Element.Border
 import Element.Font as Font
 import Element.Input
 import Element.Lazy
+import Elm
 import Elm.Docs
 import Elm.Package
-import Elm.Parser.Comments
+import Elm.Parser.Comments as Comments
 import Elm.Parser.Declarations
+import Elm.Parser.Imports exposing (importDefinition)
+import Elm.Parser.Layout as Layout
+import Elm.Parser.Modules exposing (moduleDefinition)
 import Elm.Project exposing (Project(..))
 import Elm.Syntax.Declaration exposing (Declaration(..))
 import Elm.Syntax.Expression exposing (Expression)
 import Elm.Syntax.File exposing (File)
 import Elm.Syntax.Node as Node exposing (Node(..))
+import Elm.Syntax.Pattern exposing (Pattern)
+import Elm.Syntax.Range exposing (Range)
 import Elm.Syntax.TypeAnnotation exposing (TypeAnnotation)
 import Elm.TypeInference
 import Elm.Version
@@ -50,11 +56,14 @@ import Markdown.Renderer.ElmUi
 import Maybe.Extra
 import Parser exposing (DeadEnd)
 import ParserFast
+import ParserWithComments exposing (WithComments)
 import Regex
 import Result.Extra
+import Selection exposing (makeDeclarationSelection)
+import SynRope as Rope exposing (Rope)
 import Task exposing (Task)
 import ToString exposing (errorToString, evalErrorDataToString, httpErrorToString)
-import Types exposing (BackendMsg(..), Cell(..), Checksum(..), Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParsedSection, RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import UI.Source as Source
 import Url
 import Utilities exposing (extractNameFromDeclaration, extractPatternFromDeclaration)
@@ -99,7 +108,6 @@ init _ key =
       , interactives = Interactives.empty
       , functions = IdDict.empty (\(FunctionName functionName) -> functionName)
       , constants = IdDict.empty (\(FunctionName functionName) -> functionName)
-      , viewers = []
       , outputs = IdDict.empty (\(FunctionName functionName) -> functionName)
       , reloadRequests = IdDict.empty (\(FunctionName functionName) -> functionName)
       , runOnHost = True
@@ -144,7 +152,10 @@ update msg model =
         Startup3FetchedFile result ->
             case result of
                 Ok source ->
-                    pure (evaluateFullSource (FullCode source) model)
+                    pure
+                        { model
+                            | source = source |> FullCode |> Just
+                        }
                         |> add (notifyIn CheckGenerateOutputs 100)
                         |> add
                             (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
@@ -279,7 +290,21 @@ update msg model =
                             in
                             case projectResult of
                                 Ok project ->
-                                    pure { model | depInferenceProject = Just project, defaultViewers = FullCode defaultViewersText |> Just }
+                                    let
+                                        pair =
+                                            pure
+                                                { model
+                                                    | depInferenceProject = Just project
+                                                    , defaultViewers = FullCode defaultViewersText |> Just
+                                                }
+                                    in
+                                    case model.currentFileName of
+                                        Just fileName ->
+                                            pair
+                                                |> add (notifyIn (Open1FileName fileName) 10)
+
+                                        Nothing ->
+                                            pair
 
                                 Err error ->
                                     handleError model error
@@ -302,11 +327,12 @@ update msg model =
             case result of
                 Ok source ->
                     if makeChecksum (FullCode source) |> Just |> checksumEqual Nothing |> not then
-                        let
-                            newModel =
-                                evaluateFullSource (FullCode source) model
-                        in
-                        ( newModel, Cmd.batch [ notifyIn CheckGenerateOutputs 100, notifyIn Open3AttemptCalculation 200 ] )
+                        ( { model | source = source |> FullCode |> Just }
+                        , Cmd.batch
+                            [ notifyIn CheckGenerateOutputs 100
+                            , notifyIn Open3AttemptCalculation 200
+                            ]
+                        )
 
                     else
                         pure model
@@ -322,7 +348,7 @@ update msg model =
                 Just project ->
                     case ( model.source, model.defaultViewers ) of
                         ( Just source, Just defaultViewers ) ->
-                            ( model
+                            ( evaluateFullSource source defaultViewers project model
                             , Http.post
                                 { url = "/_x/write/src/Host.elm"
                                 , body = Http.stringBody "application/text" (getHostText source defaultViewers project)
@@ -423,12 +449,12 @@ update msg model =
                 checkViewport =
                     Task.perform (\viewport -> NewScroll viewport.viewport.y) Browser.Dom.getViewport
             in
-            ( model, Cmd.batch [ checkViewport, notifyIn PollScroll 4000 ] )
+            ( model, Cmd.batch [ checkViewport, notifyIn PollScroll 5000 ] )
 
         PollRefresh ->
             let
                 pair =
-                    with (notifyIn PollRefresh 2000) model
+                    with (notifyIn PollRefresh 4000) model
             in
             case model.currentFileName of
                 Just (FileName fileName) ->
@@ -586,30 +612,82 @@ handleError model error =
 -- PARSING TEXT INPUT
 
 
-parseSections : FullCode -> List ( Code, ParsedSection )
+extractFromRange : Range -> String -> Code
+extractFromRange range source =
+    "TODO IMPLEMENT SOURCE EXTRACTION"
+        |> Code
+
+
+parseSections : FullCode -> Result (List DeadEnd) (List InputSection)
 parseSections (FullCode fullSource) =
     let
+        normalizedSource =
+            fullSource
+                |> String.replace "\u{000D}\n" "\n"
+
         newSectionRegex : Regex.Regex
         newSectionRegex =
             Maybe.withDefault Regex.never <|
                 Regex.fromString "\n\n+(?=[^\\s])"
-    in
-    fullSource
-        |> String.replace "\u{000D}\n" "\n"
-        |> Regex.split newSectionRegex
-        |> List.map (\source -> ( Code source, parseSection (Code source) ))
 
+        fileDeclarations : ParserFast.Parser (List InputSection)
+        fileDeclarations =
+            ParserFast.loopWhileSucceeds
+                (Layout.moduleLevelIndentationFollowedBy
+                    (ParserFast.map2
+                        (\declarationParsed commentsAfter ->
+                            commentsToSections declarationParsed.comments
+                                ++ [ DeclarationInputSection (extractFromRange (declarationParsed.syntax |> Node.range) normalizedSource) declarationParsed.syntax ]
+                                ++ commentsToSections commentsAfter
+                        )
+                        Elm.Parser.Declarations.declaration
+                        Layout.optimisticLayout
+                    )
+                )
+                []
+                (\newSections sections -> sections ++ newSections)
+                identity
 
-parseSection : Code -> Result (List DeadEnd) (List Cell)
-parseSection (Code source) =
-    let
-        parser : ParserFast.Parser (List Cell)
+        commentsToSections : Rope (Node String) -> List InputSection
+        commentsToSections comments =
+            comments |> Rope.toList |> List.map (Node.map Markdown) |> List.map CommentInputSection
+
+        file : ParserFast.Parser ClerkFile
+        file =
+            ParserFast.map4
+                (\moduleDefinition moduleComments imports declarations ->
+                    { moduleDefinition = moduleDefinition.syntax
+                    , imports = imports.syntax
+                    , sections =
+                        commentsToSections moduleDefinition.comments
+                            ++ commentsToSections moduleComments
+                            ++ commentsToSections imports.comments
+                            ++ declarations
+                    }
+                )
+                (Layout.layoutStrictFollowedByWithComments
+                    moduleDefinition
+                )
+                (Layout.layoutStrictFollowedByComments
+                    (ParserFast.map2OrSucceed
+                        (\moduleDocumentation commentsAfter ->
+                            Rope.one moduleDocumentation |> Rope.filledPrependTo commentsAfter
+                        )
+                        Comments.moduleDocumentation
+                        Layout.layoutStrict
+                        Rope.empty
+                    )
+                )
+                (ParserWithComments.many importDefinition)
+                fileDeclarations
+
+        parser : ParserFast.Parser (List InputSection)
         parser =
             ParserFast.skipWhileWhitespaceFollowedBy
                 (ParserFast.loopWhileSucceeds
                     (ParserFast.oneOf2
-                        (ParserFast.map (\x -> CellDeclaration x.syntax) Elm.Parser.Declarations.declaration)
-                        (ParserFast.map (\x -> x |> Node.map Markdown |> CellComment) Elm.Parser.Comments.singleLineComment)
+                        (ParserFast.map (\x -> DeclarationInputSection (Code "") x.syntax) Elm.Parser.Declarations.declaration)
+                        (ParserFast.map (\x -> x |> Node.map Markdown |> CommentInputSection) Comments.singleLineComment)
                         |> ParserFast.followedBySkipWhileWhitespace
                     )
                     []
@@ -617,15 +695,17 @@ parseSection (Code source) =
                     (\list -> List.reverse list)
                 )
     in
-    ParserFast.run parser source
+    normalizedSource
+        |> ParserFast.run file
+        |> Result.map .sections
 
 
 
 -- SECTIONS EVALUATION
 
 
-evaluateFullSource : FullCode -> Model -> Model
-evaluateFullSource source model =
+evaluateFullSource : FullCode -> FullCode -> Elm.TypeInference.Project -> Model -> Model
+evaluateFullSource source defaultViewers project model =
     let
         maybeFile : Result Error File
         maybeFile =
@@ -636,7 +716,7 @@ evaluateFullSource source model =
             maybeFile
                 |> Result.andThen Eval.Module.buildInitialEnv
 
-        ( viewers, sections, ( functions, constants ) ) =
+        ( sections, ( functions, constants ) ) =
             evaluateSections
                 (if overrideAlwaysHost then
                     True
@@ -645,130 +725,86 @@ evaluateFullSource source model =
                     model.runOnHost
                 )
                 source
+                defaultViewers
+                project
                 maybeEnv
     in
     { model
         | source = Just source
         , functions = functions
         , constants = constants
-        , viewers = viewers
         , sections = sections
     }
 
 
-evaluateSections : Bool -> FullCode -> Result Error Env -> ( List Viewer, List Section, ( IdDict FunctionName Types.Function, IdDict FunctionName Types.Constant ) )
-evaluateSections runOnHost source maybeEnv =
+evaluateSections : Bool -> FullCode -> FullCode -> Elm.TypeInference.Project -> Result Error Env -> ( List Section, ( IdDict FunctionName Types.Function, IdDict FunctionName Types.Constant ) )
+evaluateSections runOnHost source defaultViewers project maybeEnv =
     let
-        viewerSelector : Kernel.InSelector (List (Value -> InterpreterTypes.Config -> Env -> InterpreterTypes.EvalResult (Maybe Kernel.Html.Html))) {}
-        viewerSelector =
-            Kernel.listIn (Kernel.function Eval.Expression.evalFunction Kernel.anything Kernel.to (Kernel.maybe Kernel.html))
+        viewersResult : Result Error ( IdDict TypeName Elm.Expression, List String )
+        viewersResult =
+            Selection.makeAllViewersAndName source defaultViewers project
 
-        transformValue : (Value -> InterpreterTypes.Config -> Env -> InterpreterTypes.EvalResult (Maybe Kernel.Html.Html)) -> Viewer
-        transformValue func =
-            case maybeEnv of
-                Err error ->
-                    \_ ->
-                        error
-                            |> errorToString
-                            |> OutputError
-                            |> Err
-
-                Ok env ->
-                    \value ->
-                        func value { trace = False } env
-                            |> (\( a, _, _ ) -> a)
-                            |> Result.mapError evalErrorDataToString
-                            |> Result.mapError OutputError
-                            |> Result.map (\maybe -> Maybe.map Kernel.Html.htmlToReal maybe)
+        sectionsResult : Result (List DeadEnd) (List InputSection)
+        sectionsResult =
+            Debug.log "parseSections source" (parseSections source)
 
         ( evaluatedSections, functions, constants ) =
-            parseSections source
-                |> List.foldr
-                    (\item ( list, currentFunctions, currentConstants ) ->
-                        let
-                            ( value, maybeFunction, maybeConstant ) =
-                                evaluateSection runOnHost maybeEnv item
+            case ( viewersResult, sectionsResult ) of
+                ( Ok ( viewers, userFileName ), Ok sections ) ->
+                    sections
+                        |> List.foldr
+                            (\section ( list, currentFunctions, currentConstants ) ->
+                                let
+                                    ( value, maybeFunction, maybeConstant ) =
+                                        evaluateSection runOnHost viewers project userFileName maybeEnv section
 
-                            newFunctions : IdDict FunctionName Function
-                            newFunctions =
-                                case maybeFunction of
-                                    Just ( name, function ) ->
-                                        IdDict.insert name function currentFunctions
+                                    newFunctions : IdDict FunctionName Function
+                                    newFunctions =
+                                        case maybeFunction of
+                                            Just ( name, function ) ->
+                                                IdDict.insert name function currentFunctions
 
-                                    Nothing ->
-                                        currentFunctions
+                                            Nothing ->
+                                                currentFunctions
 
-                            newConstants : IdDict FunctionName Constant
-                            newConstants =
-                                case maybeConstant of
-                                    Just ( name, constant ) ->
-                                        IdDict.insert name constant currentConstants
+                                    newConstants : IdDict FunctionName Constant
+                                    newConstants =
+                                        case maybeConstant of
+                                            Just ( name, constant ) ->
+                                                IdDict.insert name constant currentConstants
 
-                                    Nothing ->
-                                        currentConstants
-                        in
-                        ( value :: list, newFunctions, newConstants )
+                                            Nothing ->
+                                                currentConstants
+                                in
+                                ( value :: list, newFunctions, newConstants )
+                            )
+                            ( []
+                            , IdDict.empty (\(FunctionName functionName) -> functionName)
+                            , IdDict.empty (\(FunctionName functionName) -> functionName)
+                            )
+
+                ( _, Err deadEnds ) ->
+                    ( [ ErrorSection (ToString.deadEndsToStrings deadEnds |> List.map OutputError) ]
+                    , IdDict.empty (\(FunctionName functionName) -> functionName)
+                    , IdDict.empty (\(FunctionName functionName) -> functionName)
                     )
-                    ( []
+
+                ( Err error, _ ) ->
+                    ( [ ErrorSection [ ToString.errorToString error |> OutputError ] ]
                     , IdDict.empty (\(FunctionName functionName) -> functionName)
                     , IdDict.empty (\(FunctionName functionName) -> functionName)
                     )
     in
-    ( [], evaluatedSections, ( functions, constants ) )
+    ( evaluatedSections, ( functions, constants ) )
 
 
-evaluateSection : Bool -> Result Error Env -> ( Code, Result error (List Cell) ) -> ( Section, Maybe ( FunctionName, Function ), Maybe ( FunctionName, Constant ) )
-evaluateSection runOnHost maybeEnv ( source, parsedSection ) =
-    case parsedSection of
-        Ok cells ->
-            let
-                lastCode : Maybe Cell
-                lastCode =
-                    List.filter isCode cells
-                        |> List.Extra.last
-
-                isCode : Cell -> Bool
-                isCode cell =
-                    case cell of
-                        CellDeclaration _ ->
-                            True
-
-                        _ ->
-                            False
-
-                isComment : Cell -> Bool
-                isComment cell =
-                    case cell of
-                        CellComment _ ->
-                            True
-
-                        _ ->
-                            False
-            in
-            case lastCode of
-                Just (CellDeclaration (Node _ declaration)) ->
-                    let
-                        patterns2 =
-                            extractPatternFromDeclaration declaration
-
-                        typeAnnotations : List TypeAnnotation
-                        typeAnnotations =
-                            declarationTypeAnnotation declaration |> Result.map Boundary.bigAnnotationToList |> Result.withDefault []
-
-                        --maybePairs2 =
-                        --    Boundary.parseTogether (patterns2 |> List.map Node.value) declaration List.length
-                        --
-                        --a =
-                        --    Boundary.parseTogether
-                        functionNameString : String
-                        functionNameString =
-                            extractNameFromDeclaration declaration
-
-                        functionName : FunctionName
-                        functionName =
-                            functionNameString |> FunctionName
-                    in
-                    if (List.length typeAnnotations <= 1) && runOnHost then
+evaluateSection : Bool -> IdDict TypeName Elm.Expression -> Elm.TypeInference.Project -> List String -> Result Error Env -> InputSection -> ( Section, Maybe ( FunctionName, Function ), Maybe ( FunctionName, Constant ) )
+evaluateSection runOnHost viewers project userFileName maybeEnv inputSection =
+    case inputSection of
+        DeclarationInputSection source ((Node _ declaration) as declarationNode) ->
+            case makeDeclarationSelection project viewers userFileName declarationNode of
+                Just ( (FunctionName functionNameString) as functionName, Ok selection ) ->
+                    if (List.length selection.parameters == 0) && runOnHost then
                         ( EvaluatedSection source
                             (case Dict.get functionNameString hostFunctionList of
                                 Just hostFunction ->
@@ -787,27 +823,19 @@ evaluateSection runOnHost maybeEnv ( source, parsedSection ) =
                                 ( EvaluatedSection source (Err error), Nothing, Nothing )
 
                             Ok (PartiallyApplied ((PartiallyAppliedFunction _ alreadyApplied patterns _ _) as function)) ->
-                                let
-                                    maybePairs : Result OutputError ( List ( ParameterName, TypeName ), TypeName )
-                                    maybePairs =
-                                        Boundary.parseTogether (patterns |> List.map Node.value) declaration (List.length alreadyApplied)
-                                in
-                                case maybePairs of
-                                    Err error ->
-                                        ( EvaluatedSection source (Err error), Nothing, Nothing )
-
-                                    Ok ( pairs, return ) ->
-                                        ( InteractiveSection source functionName
-                                        , Just
-                                            ( functionName
-                                            , { function = function
-                                              , declaration = declaration
-                                              , pairs = pairs
-                                              , return = return
-                                              }
-                                            )
-                                        , Nothing
-                                        )
+                                ( InteractiveSection source functionName
+                                , Just
+                                    ( functionName
+                                    , { function = function
+                                      , declaration = declaration
+                                      , pairs =
+                                            selection.parameters
+                                                |> List.map (\parameter -> ( parameter.parameterName, parameter.typeName ))
+                                      , return = selection.return
+                                      }
+                                    )
+                                , Nothing
+                                )
 
                             Ok value ->
                                 ( EvaluatedSection source (value |> OutputValue |> Ok)
@@ -815,34 +843,34 @@ evaluateSection runOnHost maybeEnv ( source, parsedSection ) =
                                 , makeConstant functionName declaration
                                 )
 
-                _ ->
-                    ( List.filter isComment cells
-                        |> List.map
-                            (\comment ->
-                                case comment of
-                                    CellComment (Node _ (Markdown text)) ->
-                                        let
-                                            contents =
-                                                String.dropLeft 2 text
-                                        in
-                                        if String.startsWith " " contents then
-                                            String.dropLeft 1 contents
-
-                                        else
-                                            contents
-
-                                    _ ->
-                                        ""
-                            )
-                        |> String.join "\n"
-                        |> Markdown
-                        |> MarkdownSection
+                Just ( (FunctionName functionNameString) as functionName, Err problems ) ->
+                    ( ErrorSection (problems |> List.map OutputError)
                     , Nothing
                     , Nothing
                     )
 
-        Err _ ->
-            ( CodeSection source, Nothing, Nothing )
+                Nothing ->
+                    ( ErrorSection [ "Section wasn't a declaration" |> OutputError ]
+                    , Nothing
+                    , Nothing
+                    )
+
+        CommentInputSection (Node _ (Markdown text)) ->
+            ( (let
+                contents =
+                    String.dropLeft 2 text
+               in
+               if String.startsWith " " contents then
+                String.dropLeft 1 contents
+
+               else
+                contents
+              )
+                |> Markdown
+                |> MarkdownSection
+            , Nothing
+            , Nothing
+            )
 
 
 makeConstant functionName declaration =
@@ -905,11 +933,11 @@ applyPartiallyApplied evalInteractives partiallyApplied declaration =
             Dict.insert binding value localValues
 
         insertIntoEnvFromType : ( ParameterName, TypeName ) -> Dict String Value -> Result OutputError (Dict String Value)
-        insertIntoEnvFromType ( ParameterName binding, TypeName typeName ) localValues =
+        insertIntoEnvFromType ( ParameterName binding, typeName ) localValues =
             let
                 maybeTypeNode : Maybe InteractiveElement
                 maybeTypeNode =
-                    Dict.get typeName Boundary.typeNodeMap
+                    IdDict.get typeName Boundary.typeNodeMap
 
                 maybeRawValue : Maybe RawInteractiveValue
                 maybeRawValue =
@@ -989,11 +1017,11 @@ applyPartiallyAppliedHost interactives function hostFunction functionName declar
             Boundary.parseTogether (patterns |> List.map Node.value) declaration (List.length alreadyApplied)
 
         find : ( ParameterName, TypeName ) -> Result OutputError Value
-        find ( parameterName, TypeName typeName ) =
+        find ( parameterName, typeName ) =
             let
                 maybeTypeNode : Result OutputError InteractiveElement
                 maybeTypeNode =
-                    Dict.get typeName Boundary.typeNodeMap |> Result.fromMaybe (OutputError "No matching type node")
+                    IdDict.get typeName Boundary.typeNodeMap |> Result.fromMaybe (OutputError "No matching type node")
 
                 maybeRawValue : Result OutputError RawInteractiveValue
                 maybeRawValue =
@@ -1104,7 +1132,7 @@ view model =
                             ( Just _, _, _ ) ->
                                 model.sections
                                     |> List.map
-                                        (viewSection model.viewers
+                                        (viewSection
                                             model.outputs
                                             model.functions
                                             model.interactives
@@ -1175,30 +1203,9 @@ viewSettings runOnHost =
 --, label : Label msg
 
 
-viewSection : List Viewer -> IdDict FunctionName Output -> IdDict FunctionName Function -> Interactives -> Section -> Element FrontendMsg
-viewSection viewers outputs functions interactives section =
+viewSection : IdDict FunctionName Output -> IdDict FunctionName Function -> Interactives -> Section -> Element FrontendMsg
+viewSection outputs functions interactives section =
     let
-        applyViewer : Value -> Result OutputError (Maybe (Html.Html FrontendMsg))
-        applyViewer value =
-            let
-                encoded =
-                    Kernel.encodedValue.toValue value
-            in
-            List.Extra.stoppableFoldl
-                (\viewer _ ->
-                    case viewer encoded of
-                        Ok Nothing ->
-                            Continue (Ok Nothing)
-
-                        Ok (Just transformed) ->
-                            Stop (Ok (Just transformed))
-
-                        Err error ->
-                            Stop (Err error)
-                )
-                (Ok Nothing)
-                viewers
-
         transform : Result OutputError OutputValue -> Result OutputError OutputValue
         transform valueResult =
             case valueResult of
@@ -1209,15 +1216,7 @@ viewSection viewers outputs functions interactives section =
                     valueResult
 
                 Ok (OutputValue value) ->
-                    case applyViewer value of
-                        Err error ->
-                            Err error
-
-                        Ok (Just html) ->
-                            Ok (OutputHtml html)
-
-                        Ok Nothing ->
-                            Ok (OutputValue value)
+                    Ok (OutputValue value)
     in
     Element.column [ width fill, paddingEach { top = 10, right = 0, bottom = 0, left = 0 } ]
         (case section of
@@ -1268,15 +1267,15 @@ viewSection viewers outputs functions interactives section =
 
 
 viewInteractive : Interactives -> FunctionName -> ( ParameterName, TypeName ) -> Element FrontendMsg
-viewInteractive interactives functionName ( (ParameterName bindingString) as binding, TypeName typeName ) =
+viewInteractive interactives functionName ( (ParameterName bindingString) as binding, (TypeName typeNameString) as typeName ) =
     let
         maybeValue : Maybe RawInteractiveValue
         maybeValue =
             Interactives.get ( functionName, binding ) interactives
     in
-    case Dict.get typeName Boundary.typeNodeMap of
+    case IdDict.get typeName Boundary.typeNodeMap of
         Nothing ->
-            viewOutputError (OutputError (bindingString ++ " - Interactive input of \"" ++ typeName ++ "\" not supported"))
+            viewOutputError (OutputError (bindingString ++ " - Interactive input of \"" ++ typeNameString ++ "\" not supported"))
 
         Just interactiveElement ->
             Element.Lazy.lazy3 interactiveElement.element functionName binding maybeValue

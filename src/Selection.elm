@@ -1,10 +1,10 @@
 module Selection exposing (..)
 
-import Boundary exposing (InteractiveElement)
+import Boundary
 import Dict as SlowDict
 import Elm
 import Elm.Annotation
-import Elm.CodeGen exposing (ModuleName)
+import Elm.CodeGen
 import Elm.Package
 import Elm.Parser
 import Elm.Syntax.Declaration exposing (Declaration)
@@ -14,6 +14,7 @@ import Elm.Syntax.Node as Node exposing (Node(..))
 import Elm.Syntax.Pattern exposing (Pattern)
 import Elm.Syntax.TypeAnnotation exposing (TypeAnnotation)
 import Elm.TypeInference
+import Elm.TypeInference.InferError
 import Elm.TypeInference.Type
 import Elm.Version
 import FastDict as Dict exposing (Dict)
@@ -23,32 +24,46 @@ import Parser exposing (DeadEnd)
 import Result.Extra
 import Result.MyExtra
 import ToString exposing (errorToString)
-import Types exposing (BackendMsg(..), Cell(..), Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParameterSelection, ParsedSection, RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParameterSelection, RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import Utilities exposing (extractNameFromDeclarationNode)
 
 
-makeDeclarationSelections : FullCode -> FullCode -> Elm.TypeInference.Project -> IdDict FunctionName Selection
+makeDeclarationSelections : FullCode -> FullCode -> Elm.TypeInference.Project -> List ( FunctionName, Result (List String) Selection )
 makeDeclarationSelections fullSource defaultViewersSource project =
     case ( makeViewers fullSource project, makeViewers defaultViewersSource project ) of
-        ( Ok ( userFileName, userDeclarations, userViewers ), Ok ( _, defaultDeclarations, defaultViewers ) ) ->
+        ( Ok ( userFileName, userDeclarations, userViewers ), Ok ( _, _, defaultViewers ) ) ->
             userDeclarations
+                |> List.reverse
                 |> List.filterMap (makeDeclarationSelection project (IdDict.overwrite defaultViewers userViewers) userFileName)
-                |> IdDict.fromList (\(FunctionName name) -> name)
+                |> List.reverse
 
         _ ->
-            IdDict.empty (\(FunctionName name) -> name)
+            []
 
 
-makeDeclarationSelection : Elm.TypeInference.Project -> IdDict TypeName Elm.Expression -> List String -> Node Declaration -> Result (List String) ( FunctionName, Selection )
+makeAllViewersAndName : FullCode -> FullCode -> Elm.TypeInference.Project -> Result Error ( IdDict TypeName Elm.Expression, List String )
+makeAllViewersAndName fullSource defaultViewersSource project =
+    case ( makeViewers fullSource project, makeViewers defaultViewersSource project ) of
+        ( Ok ( userFileName, _, userViewers ), Ok ( _, _, defaultViewers ) ) ->
+            Ok ( IdDict.overwrite defaultViewers userViewers, userFileName )
+
+        ( Err error, _ ) ->
+            Err error
+
+        ( _, Err error ) ->
+            Err error
+
+
+makeDeclarationSelection : Elm.TypeInference.Project -> IdDict TypeName Elm.Expression -> List String -> Node Declaration -> Maybe ( FunctionName, Result (List String) Selection )
 makeDeclarationSelection project viewers userFileName declaration =
     case declaration |> Node.value |> extractNameFromDeclarationNode of
         Nothing ->
             Nothing
 
         Just (Node range name) ->
-            case Elm.TypeInference.getType userFileName range project |> Tuple.first of
-                Err _ ->
-                    Nothing
+            case Elm.TypeInference.getType userFileName (Debug.log "range" range) project |> Tuple.first of
+                Err error ->
+                    Just ( FunctionName name, Err [ Elm.TypeInference.InferError.toString error ] )
 
                 Ok inferredType ->
                     let
@@ -69,6 +84,10 @@ makeDeclarationSelection project viewers userFileName declaration =
 
                         maybePairs : Result OutputError ( List ( ParameterName, TypeName ), TypeName )
                         maybePairs =
+                            let
+                                a =
+                                    Debug.log "name" name
+                            in
                             Boundary.parseTogetherFromAnnotations (patterns |> List.map Node.value) annotations
 
                         --annotations
@@ -76,43 +95,49 @@ makeDeclarationSelection project viewers userFileName declaration =
                     case maybePairs of
                         Ok ( pairs, return ) ->
                             let
-                                ( parameterSelections, parameterErrors ) =
+                                ( parameterErrors, parameterSelections ) =
                                     pairs |> List.map makeParameterSelection |> Result.MyExtra.collectBoth
 
-                                viewerResult : Result String Elm.Expression
                                 viewerResult =
                                     Boundary.getViewerFromTypeName viewers return
 
-                                combiner : Elm.Expression
                                 combiner =
                                     getCombinerFromNumArgs (List.length pairs)
                             in
                             case ( viewerResult, List.concat parameterErrors ) of
                                 ( Ok viewer, [] ) ->
-                                    ( name
-                                    , { parameterSelections = parameterSelections
-                                      , viewer = viewer
-                                      , combiner = combiner
-                                      }
-                                    )
-                                        |> Just
+                                    { userModule = userFileName
+                                    , name = FunctionName name
+                                    , combiner = combiner
+                                    , parameters = parameterSelections
+                                    , viewer = viewer
+                                    , return = return
+                                    }
+                                        |> Ok
+                                        |> (\x -> Just ( FunctionName name, x ))
 
                                 ( Ok _, errors ) ->
-                                    errors |> Err
+                                    errors
+                                        |> Err
+                                        |> (\x -> Just ( FunctionName name, x ))
 
                                 ( Err viewerError, errors ) ->
-                                    viewerError :: errors |> Err
+                                    viewerError
+                                        :: errors
+                                        |> Err
+                                        |> (\x -> Just ( FunctionName name, x ))
 
                         Err (OutputError error) ->
                             Err [ error ]
+                                |> (\x -> Just ( FunctionName name, x ))
 
 
-makeParameterSelection : IdDict TypeName Elm.Expression -> ( a, TypeName ) -> Result (List String) ParameterSelection
-makeParameterSelection viewers pair =
+makeParameterSelection : ( ParameterName, TypeName ) -> Result (List String) ParameterSelection
+makeParameterSelection pair =
     let
         typeName : TypeName
         typeName =
-            Tuple.second pair
+            Debug.log "typeName in parameter selection" (Tuple.second pair)
 
         selectorResult : Result String Elm.Expression
         selectorResult =
@@ -120,7 +145,7 @@ makeParameterSelection viewers pair =
 
         typeNodeResult : Result String InteractiveElement
         typeNodeResult =
-            IdDict.get typeName Boundary.typeNodeMap |> Result.fromMaybe "No matching type node"
+            IdDict.get typeName Boundary.typeNodeMap |> Result.fromMaybe ("No matching type node for " ++ (typeName |> (\(TypeName name) -> name)))
 
         prependError : Result error value -> List error -> List error
         prependError result list =
@@ -133,7 +158,7 @@ makeParameterSelection viewers pair =
     in
     case ( selectorResult, typeNodeResult ) of
         ( Ok selector, Ok typeNode ) ->
-            Ok { selector = selector, typeNode = typeNode }
+            Ok { selector = selector, typeNode = typeNode, typeName = typeName, parameterName = Tuple.first pair }
 
         _ ->
             []

@@ -1,248 +1,54 @@
 module GetHostText exposing (..)
 
-import Boundary exposing (InteractiveElement)
 import Dict as SlowDict
 import Elm
-import Elm.Annotation
 import Elm.Package
 import Elm.Parser
-import Elm.Syntax.Declaration exposing (Declaration)
 import Elm.Syntax.File exposing (File)
-import Elm.Syntax.Module as Module
-import Elm.Syntax.Node as Node exposing (Node(..))
-import Elm.Syntax.Pattern exposing (Pattern)
-import Elm.Syntax.TypeAnnotation exposing (TypeAnnotation)
 import Elm.TypeInference
-import Elm.TypeInference.Type
 import Elm.Version
-import IdDict
 import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction(..), Value(..))
 import Parser exposing (DeadEnd)
 import Result.Extra
-import ToString exposing (errorToString)
-import Types exposing (BackendMsg(..), Cell(..), Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParsedSection, RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
-import Utilities exposing (extractNameFromDeclarationNode)
-
-
-makeViewers : FullCode -> Elm.TypeInference.Project -> Result Error ( List String, List (Node Declaration), IdDict TypeName Elm.Expression )
-makeViewers source project =
-    let
-        maybeFile : Result Error File
-        maybeFile =
-            makeFile source
-
-        maybeFileName : List String
-        maybeFileName =
-            maybeFile
-                |> Result.map .moduleDefinition
-                |> Result.map Node.value
-                |> Result.map Module.moduleName
-                |> Result.withDefault []
-
-        declarations : List (Node Declaration)
-        declarations =
-            Result.toMaybe maybeFile
-                |> Maybe.map
-                    (\file ->
-                        file
-                            |> .declarations
-                    )
-                |> Maybe.withDefault []
-
-        getFunctionInput : Elm.TypeInference.Type.Type -> Maybe Elm.TypeInference.Type.Type
-        getFunctionInput inputType =
-            case inputType of
-                Elm.TypeInference.Type.Function function ->
-                    Just function.from
-
-                _ ->
-                    Nothing
-
-        returnTypeIsHtml : Elm.TypeInference.Type.Type -> Bool
-        returnTypeIsHtml inputType =
-            case inputType of
-                Elm.TypeInference.Type.Function function ->
-                    case function.to of
-                        Elm.TypeInference.Type.Named record ->
-                            record.name == "Html"
-
-                        _ ->
-                            False
-
-                _ ->
-                    False
-
-        foldy : Node String -> Result Error (IdDict TypeName Elm.Expression) -> Result Error (IdDict TypeName Elm.Expression)
-        foldy (Node range name) acc =
-            case acc of
-                Ok dict ->
-                    if String.startsWith "viewer" name then
-                        case
-                            Elm.TypeInference.getType maybeFileName range project |> Tuple.first
-                        of
-                            Ok inferredType ->
-                                case
-                                    ( inferredType
-                                        |> getFunctionInput
-                                        |> Maybe.map Elm.TypeInference.Type.toTypeAnnotation
-                                        |> Maybe.map ToString.annotationToString
-                                        |> Maybe.map TypeName
-                                    , returnTypeIsHtml inferredType
-                                    )
-                                of
-                                    ( Just inputType, True ) ->
-                                        IdDict.insert
-                                            inputType
-                                            (Elm.value
-                                                { importFrom = maybeFileName
-                                                , name = name
-                                                , annotation = Nothing
-                                                }
-                                            )
-                                            dict
-                                            |> Ok
-
-                                    ( _, _ ) ->
-                                        Ok dict
-
-                            Err error ->
-                                Err (InferenceInferError error)
-
-                    else
-                        Ok dict
-
-                Err error ->
-                    Err error
-
-        result : Result Error (IdDict TypeName Elm.Expression)
-        result =
-            declarations
-                |> List.map Node.value
-                |> List.filterMap extractNameFromDeclarationNode
-                |> List.foldr
-                    foldy
-                    (IdDict.empty (\(TypeName typeName) -> typeName) |> Ok)
-    in
-    case result of
-        Ok createdViewers ->
-            Ok ( maybeFileName, declarations, createdViewers )
-
-        Err error ->
-            Err error
+import Result.MyExtra
+import Selection
+import Types exposing (BackendMsg(..), Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 
 
 getHostText : FullCode -> FullCode -> Elm.TypeInference.Project -> String
 getHostText fullSource defaultViewersSource project =
     let
-        fileList =
-            case ( makeViewers fullSource project, makeViewers defaultViewersSource project ) of
-                ( Ok ( userFileName, userDeclarations, userViewers ), Ok ( _, defaultDeclarations, defaultViewers ) ) ->
-                    let
-                        viewers : IdDict TypeName Elm.Expression
-                        viewers =
-                            IdDict.overwrite defaultViewers userViewers
-
-                        fileListDeclaration : Elm.Declaration
-                        fileListDeclaration =
-                            (userDeclarations
-                                |> List.filterMap
-                                    (\declaration ->
-                                        case declaration |> Node.value |> extractNameFromDeclarationNode of
-                                            Nothing ->
-                                                Nothing
-
-                                            Just (Node range name) ->
-                                                case Elm.TypeInference.getType userFileName range project |> Tuple.first of
-                                                    Err _ ->
-                                                        Nothing
-
-                                                    Ok inferredType ->
-                                                        let
-                                                            inferredTypeType : Elm.TypeInference.Type.Type
-                                                            inferredTypeType =
-                                                                inferredType
-
-                                                            annotations : List TypeAnnotation
-                                                            annotations =
-                                                                Elm.TypeInference.Type.toTypeAnnotation inferredType
-                                                                    |> Boundary.bigAnnotationToList
-
-                                                            patterns : List (Node Pattern)
-                                                            patterns =
-                                                                declaration
-                                                                    |> Node.value
-                                                                    |> Boundary.declarationPatterns
-
-                                                            maybePairs : Result OutputError ( List ( ParameterName, TypeName ), TypeName )
-                                                            maybePairs =
-                                                                Boundary.parseTogetherFromAnnotations (patterns |> List.map Node.value) annotations
-
-                                                            --annotations
-                                                        in
-                                                        selectorsAndMissing maybePairs name userFileName viewers
-                                    )
-                            )
-                                |> Elm.list
-                                |> Elm.declaration "functionList"
-                    in
-                    fileListDeclaration
-
-                ( Err error, _ ) ->
-                    Elm.list []
-                        |> Elm.declaration "functionList"
-                        |> List.singleton
-                        |> List.append [ Elm.comment (errorToString error) ]
-                        |> Elm.group
-
-                ( _, Err error ) ->
-                    Elm.list []
-                        |> Elm.declaration "functionList"
-                        |> List.singleton
-                        |> List.append [ Elm.comment (errorToString error) ]
-                        |> Elm.group
+        ( errors, selections ) =
+            Selection.makeDeclarationSelections fullSource defaultViewersSource project
+                |> List.map Tuple.second
+                |> Result.MyExtra.collectBoth
     in
-    Elm.file [ "Host" ] [ fileList ]
-        |> .contents
-
-
-selectorsAndMissing : Result error ( List ( a, TypeName ), TypeName ) -> String -> List String -> IdDict TypeName Elm.Expression -> Maybe Elm.Expression
-selectorsAndMissing maybePairs name userFileName viewers =
-    case maybePairs of
-        Ok ( pairs, return ) ->
-            let
-                selectorsResult : Result String (List Elm.Expression)
-                selectorsResult =
-                    pairs
-                        |> List.map
-                            (\pair ->
-                                Boundary.getSelectorFromTypeName (Tuple.second pair)
-                            )
-                        |> Result.Extra.combine
-            in
-            case selectorsResult of
-                Ok selectors ->
-                    Elm.tuple (Elm.string name)
-                        (Elm.apply
-                            (getCombinerFromNumArgs
-                                (List.length pairs)
-                            )
-                            (selectors
-                                ++ [ Elm.value
-                                        { importFrom = userFileName
-                                        , name = name
-                                        , annotation = Nothing
-                                        }
-                                   , Boundary.getViewerFromTypeName viewers return
-                                   ]
-                            )
+    selections
+        |> List.map
+            (\selection ->
+                Elm.tuple (Elm.string (selection.name |> (\(FunctionName name) -> name)))
+                    (Elm.apply
+                        selection.combiner
+                        ((selection.parameters
+                            |> List.map .selector
+                         )
+                            ++ [ Elm.value
+                                    { importFrom = selection.userModule
+                                    , name = selection.name |> (\(FunctionName name) -> name)
+                                    , annotation = Nothing
+                                    }
+                               , selection.viewer
+                               ]
                         )
-                        |> Just
-
-                Err missingType ->
-                    Nothing
-
-        _ ->
-            Nothing
+                    )
+            )
+        |> Elm.list
+        |> Elm.declaration "functionList"
+        |> List.singleton
+        |> List.append (errors |> List.concat |> List.map Elm.comment)
+        |> Elm.group
+        |> (\fileList -> Elm.file [ "Host" ] [ fileList ])
+        |> .contents
 
 
 makeFile : FullCode -> Result Error Elm.Syntax.File.File
@@ -253,33 +59,6 @@ makeFile (FullCode source) =
             Elm.Parser.parseToFile source
     in
     Result.mapError ParsingError file
-
-
-getCombinerFromNumArgs : Int -> Elm.Expression
-getCombinerFromNumArgs numArgs =
-    Elm.value
-        { importFrom = [ "HostFunctions" ]
-        , name =
-            case numArgs of
-                0 ->
-                    "constant"
-
-                1 ->
-                    "one"
-
-                2 ->
-                    "two"
-
-                3 ->
-                    "three"
-
-                4 ->
-                    "four"
-
-                _ ->
-                    "tooManyArguments"
-        , annotation = Just Elm.Annotation.int -- I need to add this somewhere in order for it to not generate an (incorrect) type signature
-        }
 
 
 dependencyNameToString : ( Elm.Package.Name, Elm.Version.Version ) -> String

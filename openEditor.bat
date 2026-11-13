@@ -1,0 +1,1 @@
+clion64.exe --line %2 %1

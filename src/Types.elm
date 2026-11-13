@@ -3,12 +3,15 @@ module Types exposing (..)
 import Browser exposing (UrlRequest)
 import Browser.Navigation exposing (Key)
 import Element exposing (Element)
-import Elm.CodeGen as Elm
+import Elm
+import Elm.CodeGen
 import Elm.Dependency
 import Elm.Docs
 import Elm.Package
 import Elm.Project
 import Elm.Syntax.Declaration exposing (Declaration)
+import Elm.Syntax.Import exposing (Import)
+import Elm.Syntax.Module exposing (Module)
 import Elm.Syntax.Node exposing (Node)
 import Elm.TypeInference
 import Elm.Version
@@ -35,7 +38,6 @@ type alias FrontendModel =
     , reloadRequests : IdDict FunctionName Int
     , functions : IdDict FunctionName Function
     , constants : IdDict FunctionName Constant
-    , viewers : List Viewer
     , outputs : IdDict FunctionName Output
     , runOnHost : Bool
     , depMainProject : Maybe Elm.Project.ApplicationInfo
@@ -75,12 +77,20 @@ type alias DependencyBundle =
 
 
 type alias Selection =
-    { parameters : List ParameterSelection }
+    { userModule : List String
+    , name : FunctionName
+    , combiner : Elm.Expression
+    , parameters : List ParameterSelection
+    , viewer : Elm.Expression
+    , return : TypeName
+    }
 
 
 type alias ParameterSelection =
     { selector : Elm.Expression
     , typeNode : InteractiveElement
+    , typeName : TypeName
+    , parameterName : ParameterName
     }
 
 
@@ -95,17 +105,21 @@ type alias Output =
     Result OutputError OutputValue
 
 
-type alias ParsedSection =
-    Result (List DeadEnd) (List Cell)
+type alias InputSections =
+    Result (List DeadEnd) (List InputSection)
 
 
 type alias Viewer =
     Value -> Result OutputError (Maybe (Html.Html FrontendMsg))
 
 
-type Cell
-    = CellComment (Node Markdown)
-    | CellDeclaration (Node Declaration)
+type InputSection
+    = CommentInputSection (Node Markdown)
+    | DeclarationInputSection Code (Node Declaration)
+
+
+type alias ClerkFile =
+    { moduleDefinition : Node Module, imports : List (Node Import), sections : List InputSection }
 
 
 {-| Dictionary of (FunctionName,ParameterName) to user-provided value for that param

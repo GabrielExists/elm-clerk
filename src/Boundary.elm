@@ -8,14 +8,13 @@ import Elm.Syntax.Declaration exposing (Declaration(..))
 import Elm.Syntax.Node as Node exposing (Node)
 import Elm.Syntax.Pattern exposing (Pattern(..))
 import Elm.Syntax.TypeAnnotation as TypeAnnotation exposing (TypeAnnotation)
-import FastDict as Dict exposing (Dict)
 import IdDict
 import InterpreterTypes exposing (Value(..))
 import Kernel
 import List.Extra
 import Result.Extra
 import ToString exposing (annotationToString, patternToString)
-import Types exposing (FrontendMsg(..), FunctionName, IdDict, OutputError(..), ParameterName(..), RawInteractiveValue(..), TypeName(..))
+import Types exposing (FrontendMsg(..), FunctionName(..), IdDict, InteractiveElement, OutputError(..), ParameterName(..), RawInteractiveValue(..), TypeName(..))
 import Value
 
 
@@ -130,7 +129,7 @@ removeStartsWith needle haystack =
 -- This is the boundary between text written into an interactive text field and an interpreted value, ready for application
 
 
-typeNodeMap : Dict String InteractiveElement
+typeNodeMap : IdDict TypeName InteractiveElement
 typeNodeMap =
     [ interactiveElementInt
     , interactiveElementChar
@@ -138,15 +137,11 @@ typeNodeMap =
     ]
         |> List.map
             (\x ->
-                ( let
-                    (TypeName key) =
-                        x.key
-                  in
-                  key
+                ( x.key
                 , x
                 )
             )
-        |> Dict.fromList
+        |> IdDict.fromList (\(TypeName name) -> name)
 
 
 interactiveElementInt : InteractiveElement
@@ -160,7 +155,7 @@ interactiveElementInt =
                 |> Result.map Kernel.int.toValue
                 |> Result.mapError OutputError
     in
-    { key = TypeName "Int"
+    { key = TypeName "Basics.Int"
     , conversion = conversion
     , element = viewTextInput "Int"
     }
@@ -196,7 +191,7 @@ interactiveElementString =
                 |> Kernel.string.toValue
                 |> Ok
     in
-    { key = TypeName "String"
+    { key = TypeName "String.String"
     , conversion = conversion
     , element = viewTextInput "String"
     }
@@ -237,7 +232,7 @@ viewTextInput typeName functionName (ParameterName parameterName) maybeRawValue 
 parseReturnType : List TypeAnnotation -> Result OutputError TypeName
 parseReturnType ann =
     List.Extra.last ann
-        |> Result.fromMaybe (OutputError "No last part of annotation")
+        |> Result.fromMaybe (OutputError "No last part of annotation for return type")
         |> Result.map annotationToString
         |> Result.map TypeName
 
@@ -261,15 +256,12 @@ parseTogether patterns declaration numApplied =
 
 parseTogetherFromAnnotations : List Pattern -> List TypeAnnotation -> Result OutputError ( List ( ParameterName, TypeName ), TypeName )
 parseTogetherFromAnnotations patterns ann =
-    List.map2 Tuple.pair patterns ann
+    List.map2 Tuple.pair (Debug.log "patterns" patterns) (Debug.log "ann" ann)
         |> Result.Extra.combineMap parseTogetherSingle
         |> Result.map List.concat
         |> Result.andThen
             (\list ->
-                list
-                    |> List.Extra.last
-                    |> Result.fromMaybe (OutputError "No last part of annotation")
-                    |> Result.map Tuple.second
+                parseReturnType ann
                     |> Result.map (\returnType -> ( list, returnType ))
             )
 
