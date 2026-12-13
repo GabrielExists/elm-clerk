@@ -1,45 +1,28 @@
 module Frontend exposing (Model, app)
 
-import Boundary exposing (declarationTypeAnnotation)
+import Boundary
 import Browser exposing (UrlRequest(..))
 import Browser.Dom
 import Browser.Navigation as Nav
 import Chart as C
 import Chart.Attributes as CA
-import ClerkFile exposing (fileFromClerkFile, parseFile)
+import ClerkFile exposing (parseFile)
 import Cmd.Extra exposing (add, pure, with)
 import Common exposing (notifyIn)
 import Element exposing (Attribute, Element, clipX, el, fill, height, maximum, paddingEach, paragraph, scrollbarX, scrollbarY, shrink, text, width)
 import Element.Background
-import Element.Border
 import Element.Font as Font
 import Element.Input
 import Element.Lazy
-import Elm
 import Elm.Docs
 import Elm.Package
-import Elm.Parser.Comments as Comments
-import Elm.Parser.Declarations
-import Elm.Parser.Imports exposing (importDefinition)
-import Elm.Parser.Layout as Layout
-import Elm.Parser.Modules exposing (moduleDefinition)
 import Elm.Project exposing (Project(..))
-import Elm.Syntax.Comments as Comments
-import Elm.Syntax.Declaration exposing (Declaration(..))
-import Elm.Syntax.Expression exposing (Expression)
-import Elm.Syntax.File exposing (File)
-import Elm.Syntax.Node as Node exposing (Node(..))
-import Elm.Syntax.Pattern exposing (Pattern)
-import Elm.Syntax.Range exposing (Range)
-import Elm.Syntax.TypeAnnotation exposing (TypeAnnotation)
+import Elm.Syntax.Node exposing (Node(..))
 import Elm.TypeInference
 import Elm.Version
-import Eval.Expression
-import Eval.Module
 import FastDict as Dict exposing (Dict)
-import GetHostText exposing (dependencyNameToString, getHostText, makeFile, maybeProject)
+import GetHostText exposing (dependencyNameToString, getHostText, maybeProject)
 import Hash
-import Host
 import Html
 import Html.Attributes
 import Http
@@ -50,31 +33,19 @@ import Json.Decode
 import Kernel
 import Kernel.Html
 import Lamdera exposing (sendToBackend)
-import List.Extra exposing (Step(..))
 import List.MyExtra
 import Markdown.Parser
 import Markdown.Renderer
 import Markdown.Renderer.ElmUi
 import Maybe.Extra
-import Parser exposing (DeadEnd)
-import ParserFast
-import ParserWithComments exposing (WithComments)
-import Regex
-import Result.Extra
-import Selection exposing (makeDeclarationSelection)
-import SynRope as Rope exposing (Rope)
+import SectionsHost
+import SectionsInterpreter exposing (makeInputCommentSection)
 import Task exposing (Task)
-import ToString exposing (errorToString, evalErrorDataToString, httpErrorToString)
+import ToString exposing (errorToString, httpErrorToString)
 import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import UI.Source as Source
 import Url
-import Utilities exposing (extractNameFromDeclaration, extractPatternFromDeclaration)
 import Value
-
-
-overrideAlwaysHost : Bool
-overrideAlwaysHost =
-    True
 
 
 
@@ -112,7 +83,6 @@ init _ key =
       , constants = IdDict.empty (\(FunctionName functionName) -> functionName)
       , outputs = IdDict.empty (\(FunctionName functionName) -> functionName)
       , reloadRequests = IdDict.empty (\(FunctionName functionName) -> functionName)
-      , runOnHost = True
       , depMainProject = Nothing
       , depTotalDependencies = 0
       , dependencies = []
@@ -389,7 +359,7 @@ update msg model =
                 Just project ->
                     case ( model.sourceFile, model.defaultViewersFile ) of
                         ( Just sourceFile, Just defaultViewersFile ) ->
-                            ( evaluateFullSource sourceFile defaultViewersFile project model
+                            ( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
                             , Http.post
                                 { url = "/_x/write/src/Host.elm"
                                 , body = Http.stringBody "application/text" (getHostText sourceFile defaultViewersFile project)
@@ -451,7 +421,7 @@ update msg model =
                         newOutputs =
                             IdDict.map
                                 (\_ { function, declaration } ->
-                                    applyPartiallyApplied model.interactives function declaration
+                                    SectionsInterpreter.applyPartiallyApplied model.interactives function declaration
                                 )
                                 model.functions
                     in
@@ -466,12 +436,7 @@ update msg model =
                     newOutput : Result OutputError OutputValue
                     newOutput =
                         calculateOutput
-                            (if overrideAlwaysHost then
-                                True
-
-                             else
-                                model.runOnHost
-                            )
+                            True
                             model.interactives
                             model.functions
                             functionName
@@ -480,9 +445,6 @@ update msg model =
 
             else
                 pure model
-
-        RunOnHostChanged runOnHost ->
-            ( { model | runOnHost = runOnHost }, sendToBackend (NewRunOnHostToBackend runOnHost) )
 
         PollScroll ->
             let
@@ -528,7 +490,6 @@ updateFromBackend msg model =
             ( { model
                 | interactives = interactives
                 , currentFileName = fileName
-                , runOnHost = runOnHost
               }
             , Cmd.batch
                 [ Task.perform (\_ -> NoOp) (Browser.Dom.setViewport 0 scroll)
@@ -663,369 +624,23 @@ simpleSectionsFromClerkFile clerkFile =
             )
 
 
-
--- SECTIONS EVALUATION
-
-
-evaluateFullSource : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Model -> Model
-evaluateFullSource sourceFile defaultViewersFile project model =
-    let
-        maybeEnv : Result Error Env
-        maybeEnv =
-            Eval.Module.buildInitialEnv (fileFromClerkFile sourceFile)
-
-        ( sections, ( functions, constants ) ) =
-            evaluateSections
-                (if overrideAlwaysHost then
-                    True
-
-                 else
-                    model.runOnHost
-                )
-                sourceFile
-                defaultViewersFile
-                project
-                maybeEnv
-    in
-    { model
-        | functions = functions
-        , constants = constants
-        , sections = sections
-    }
-
-
-evaluateSections : Bool -> ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Result Error Env -> ( List Section, ( IdDict FunctionName Types.Function, IdDict FunctionName Types.Constant ) )
-evaluateSections runOnHost sourceFile defaultViewersFile project maybeEnv =
-    let
-        viewersResult : Result Error ( IdDict TypeName Elm.Expression, List String )
-        viewersResult =
-            Selection.makeAllViewersAndName sourceFile defaultViewersFile project
-
-        ( evaluatedSections, functions, constants ) =
-            case viewersResult of
-                Ok ( viewers, userFileName ) ->
-                    sourceFile
-                        |> .sections
-                        |> List.foldr
-                            (\section ( list, currentFunctions, currentConstants ) ->
-                                let
-                                    ( value, maybeFunction, maybeConstant ) =
-                                        evaluateSection runOnHost viewers project userFileName maybeEnv section
-
-                                    newFunctions : IdDict FunctionName Function
-                                    newFunctions =
-                                        case maybeFunction of
-                                            Just ( name, function ) ->
-                                                IdDict.insert name function currentFunctions
-
-                                            Nothing ->
-                                                currentFunctions
-
-                                    newConstants : IdDict FunctionName Constant
-                                    newConstants =
-                                        case maybeConstant of
-                                            Just ( name, constant ) ->
-                                                IdDict.insert name constant currentConstants
-
-                                            Nothing ->
-                                                currentConstants
-                                in
-                                ( value :: list, newFunctions, newConstants )
-                            )
-                            ( []
-                            , IdDict.empty (\(FunctionName functionName) -> functionName)
-                            , IdDict.empty (\(FunctionName functionName) -> functionName)
-                            )
-
-                Err error ->
-                    ( [ ErrorSection [ ToString.errorToString error |> OutputError ] ]
-                    , IdDict.empty (\(FunctionName functionName) -> functionName)
-                    , IdDict.empty (\(FunctionName functionName) -> functionName)
-                    )
-    in
-    ( evaluatedSections, ( functions, constants ) )
-
-
-evaluateSection : Bool -> IdDict TypeName Elm.Expression -> Elm.TypeInference.Project -> List String -> Result Error Env -> InputSection -> ( Section, Maybe ( FunctionName, Function ), Maybe ( FunctionName, Constant ) )
-evaluateSection runOnHost viewers project userFileName maybeEnv inputSection =
-    case inputSection of
-        DeclarationInputSection source ((Node _ declaration) as declarationNode) ->
-            case makeDeclarationSelection project viewers userFileName declarationNode of
-                Just ( (FunctionName functionNameString) as functionName, Ok selection ) ->
-                    if (List.length selection.parameters == 0) && runOnHost then
-                        ( EvaluatedSection source
-                            (case Dict.get functionNameString hostFunctionList of
-                                Just hostFunction ->
-                                    hostFunction []
-
-                                Nothing ->
-                                    Err (OutputError "Host functions not yet written to file, because this constant was not found.")
-                            )
-                        , Nothing
-                        , makeConstant functionName declaration
-                        )
-
-                    else
-                        case evaluateName maybeEnv functionName of
-                            Err error ->
-                                ( EvaluatedSection source (Err error), Nothing, Nothing )
-
-                            Ok (PartiallyApplied ((PartiallyAppliedFunction _ alreadyApplied patterns _ _) as function)) ->
-                                ( InteractiveSection source functionName
-                                , Just
-                                    ( functionName
-                                    , { function = function
-                                      , declaration = declaration
-                                      , pairs =
-                                            selection.parameters
-                                                |> List.map (\parameter -> ( parameter.parameterName, parameter.typeName ))
-                                      , return = selection.return
-                                      }
-                                    )
-                                , Nothing
-                                )
-
-                            Ok value ->
-                                ( EvaluatedSection source (value |> OutputValue |> Ok)
-                                , Nothing
-                                , makeConstant functionName declaration
-                                )
-
-                Just ( (FunctionName functionNameString) as functionName, Err problems ) ->
-                    ( ErrorSection (problems |> List.map OutputError)
-                    , Nothing
-                    , Nothing
-                    )
-
-                Nothing ->
-                    ( ErrorSection [ "Section wasn't a declaration" |> OutputError ]
-                    , Nothing
-                    , Nothing
-                    )
-
-        CommentInputSection (Node _ markdown) ->
-            ( makeInputCommentSection markdown, Nothing, Nothing )
-
-
-makeInputCommentSection : Markdown -> Section
-makeInputCommentSection (Markdown text) =
-    (let
-        contents =
-            String.dropLeft 2 text
-     in
-     if String.startsWith " " contents then
-        String.dropLeft 1 contents
-
-     else
-        contents
-    )
-        |> Markdown
-        |> MarkdownSection
-
-
-makeConstant functionName declaration =
-    Boundary.declarationTypeAnnotation declaration
-        |> Result.map Boundary.bigAnnotationToList
-        |> Result.andThen Boundary.parseReturnType
-        |> Result.toMaybe
-        |> Maybe.map (\typeName -> ( functionName, Types.Constant typeName ))
-
-
-
--- EVALUATION
-
-
-hostFunctionList : Dict String (List Value -> Output)
-hostFunctionList =
-    Host.functionList
-        |> Dict.fromList
-
-
 calculateOutput : Bool -> Interactives -> IdDict FunctionName Function -> FunctionName -> Output
 calculateOutput runOnHost interactives functions ((FunctionName functionNameString) as functionName) =
     case IdDict.get functionName functions of
         Just { function, declaration } ->
             if not runOnHost then
-                applyPartiallyApplied interactives function declaration
+                SectionsInterpreter.applyPartiallyApplied interactives function declaration
 
             else
-                case Dict.get functionNameString hostFunctionList of
+                case Dict.get functionNameString SectionsHost.hostFunctionList of
                     Just hostFunction ->
-                        applyPartiallyAppliedHost interactives function hostFunction functionName declaration
+                        SectionsHost.applyPartiallyAppliedHost interactives function hostFunction functionName declaration
 
                     Nothing ->
                         OutputError "Couldn't load function on host" |> Err
 
         Nothing ->
             OutputError "No function stored with this name! This is an internal error." |> Err
-
-
-applyPartiallyApplied : Interactives -> PartiallyAppliedFunction -> Declaration -> Output
-applyPartiallyApplied evalInteractives partiallyApplied declaration =
-    let
-        (PartiallyAppliedFunction baseEnv alreadyApplied patterns _ expression) =
-            partiallyApplied
-
-        maybePairs : Result OutputError ( List ( ParameterName, TypeName ), TypeName )
-        maybePairs =
-            Boundary.parseTogether (patterns |> List.map Node.value) declaration (List.length alreadyApplied)
-
-        maybeValuePairs : Result OutputError (List ( ParameterName, Value ))
-        maybeValuePairs =
-            Boundary.parseValuesTogether (patterns |> List.map Node.value) alreadyApplied
-
-        functionName : FunctionName
-        functionName =
-            extractNameFromDeclaration declaration |> FunctionName
-
-        insertIntoEnvFromValue : ( ParameterName, Value ) -> Dict String Value -> Dict String Value
-        insertIntoEnvFromValue ( ParameterName binding, value ) localValues =
-            Dict.insert binding value localValues
-
-        insertIntoEnvFromType : ( ParameterName, TypeName ) -> Dict String Value -> Result OutputError (Dict String Value)
-        insertIntoEnvFromType ( ParameterName binding, typeName ) localValues =
-            let
-                maybeTypeNode : Maybe InteractiveElement
-                maybeTypeNode =
-                    IdDict.get typeName Boundary.typeNodeMap
-
-                maybeRawValue : Maybe RawInteractiveValue
-                maybeRawValue =
-                    Interactives.get ( functionName, ParameterName binding ) evalInteractives
-
-                typeNodeToValue : InteractiveElement -> RawInteractiveValue -> Result OutputError Value
-                typeNodeToValue typeNode rawValue =
-                    typeNode.conversion rawValue
-
-                maybeValue : Maybe (Result OutputError Value)
-                maybeValue =
-                    Maybe.map2 typeNodeToValue maybeTypeNode maybeRawValue
-            in
-            case maybeValue of
-                Just (Ok value) ->
-                    Dict.insert binding value localValues |> Ok
-
-                _ ->
-                    ("Missing \"" ++ binding ++ "\"") |> OutputError |> Err
-
-        updateEnvFromValues : Env -> Env
-        updateEnvFromValues env =
-            case maybeValuePairs of
-                Err _ ->
-                    env
-
-                Ok pairs ->
-                    { env
-                        | values =
-                            List.foldl
-                                insertIntoEnvFromValue
-                                env.values
-                                pairs
-                    }
-
-        updateEnvFromType : Env -> Result OutputError Env
-        updateEnvFromType env =
-            case maybePairs of
-                Err _ ->
-                    Ok env
-
-                Ok pairs ->
-                    case
-                        Result.Extra.foldlWhileOk
-                            insertIntoEnvFromType
-                            env.values
-                            (Tuple.first pairs)
-                    of
-                        Ok newValues ->
-                            { env
-                                | values = newValues
-                            }
-                                |> Ok
-
-                        Err err ->
-                            Err err
-
-        functionOutput : Result OutputError Value
-        functionOutput =
-            (baseEnv |> updateEnvFromValues |> updateEnvFromType)
-                |> Result.andThen (\env -> evaluate (Ok env) expression)
-    in
-    Result.map OutputValue functionOutput
-
-
-applyPartiallyAppliedHost : Interactives -> PartiallyAppliedFunction -> (List Value -> Output) -> FunctionName -> Declaration -> Output
-applyPartiallyAppliedHost interactives function hostFunction functionName declaration =
-    let
-        --patterns : List (Node Pattern)
-        --patterns =
-        --    extractPatternFromDeclaration declaration
-        (PartiallyAppliedFunction _ alreadyApplied patterns _ _) =
-            function
-
-        maybePairs : Result OutputError ( List ( ParameterName, TypeName ), TypeName )
-        maybePairs =
-            Boundary.parseTogether (patterns |> List.map Node.value) declaration (List.length alreadyApplied)
-
-        find : ( ParameterName, TypeName ) -> Result OutputError Value
-        find ( parameterName, typeName ) =
-            let
-                maybeTypeNode : Result OutputError InteractiveElement
-                maybeTypeNode =
-                    IdDict.get typeName Boundary.typeNodeMap |> Result.fromMaybe (OutputError "No matching type node")
-
-                maybeRawValue : Result OutputError RawInteractiveValue
-                maybeRawValue =
-                    Interactives.get ( functionName, parameterName ) interactives |> Result.fromMaybe (OutputError "No rawvalue in interactives")
-            in
-            Result.map2 Tuple.pair maybeTypeNode maybeRawValue
-                |> Result.andThen (\( typeNode, rawValue ) -> typeNode.conversion rawValue)
-
-        parameters : Result OutputError (List Value)
-        parameters =
-            maybePairs |> Result.andThen (\( list, return ) -> Result.Extra.combineMap find list)
-
-        --(baseEnv |> updateEnvFromValues |> updateEnvFromType)
-        --    |> Result.andThen (\env -> evaluate (Ok env) expression)
-    in
-    Result.andThen hostFunction parameters
-
-
-evaluateName : Result Error Env -> FunctionName -> Result OutputError Value
-evaluateName maybeEnv (FunctionName expressionName) =
-    let
-        expression : Expression
-        expression =
-            Elm.Syntax.Expression.FunctionOrValue
-                []
-                expressionName
-
-        expressionNode : Node Expression
-        expressionNode =
-            Node.empty expression
-    in
-    evaluate maybeEnv expressionNode
-
-
-evaluate : Result Error Env -> Node Expression -> Result OutputError Value
-evaluate maybeEnv expressionNode =
-    let
-        moduleRun : Result Error Value
-        moduleRun =
-            case maybeEnv of
-                Err e ->
-                    Err e
-
-                Ok env ->
-                    let
-                        ( result, _, _ ) =
-                            Eval.Expression.evalExpression
-                                expressionNode
-                                { trace = False }
-                                env
-                    in
-                    Result.mapError InterpreterTypes.EvalError result
-    in
-    moduleRun |> Result.mapError errorToString |> Result.mapError OutputError
 
 
 
@@ -1066,12 +681,6 @@ view model =
                     ++ (Element.column [ Element.spacing 4 ] (model.fileList |> List.map viewFileListItem)
                             |> Element.el [ Element.paddingXY 0 4 ]
                             |> List.singleton
-                       )
-                    ++ (if overrideAlwaysHost then
-                            []
-
-                        else
-                            viewSettings model.runOnHost
                        )
                     --++ (model.source
                     --        |> Maybe.map List.singleton
@@ -1132,20 +741,18 @@ viewFileListItem (FileName listItem) =
         }
 
 
-viewSettings : Bool -> List (Element FrontendMsg)
-viewSettings runOnHost =
-    Element.Input.checkbox []
-        { label = Element.Input.labelRight [] (Element.text "Run on host")
-        , checked = runOnHost
-        , onChange = RunOnHostChanged
-        , icon = Element.Input.defaultCheckbox
-        }
-        |> Element.el [ Element.Border.solid, Element.Border.width 1, Element.padding 9 ]
-        |> Element.el [ Element.paddingXY 0 4 ]
-        |> List.singleton
 
-
-
+--viewSettings : Bool -> List (Element FrontendMsg)
+--viewSettings runOnHost =
+--    Element.Input.checkbox []
+--        { label = Element.Input.labelRight [] (Element.text "Run on host")
+--        , checked = runOnHost
+--        , onChange = RunOnHostChanged
+--        , icon = Element.Input.defaultCheckbox
+--        }
+--        |> Element.el [ Element.Border.solid, Element.Border.width 1, Element.padding 9 ]
+--        |> Element.el [ Element.paddingXY 0 4 ]
+--        |> List.singleton
 --= Label LabelLocation (List (Attribute msg)) (Element msg)
 --{ onChange : Bool -> msg
 --, icon : Bool -> Element msg

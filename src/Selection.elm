@@ -5,7 +5,6 @@ import ClerkFile exposing (fileFromClerkFile)
 import Dict as SlowDict
 import Elm
 import Elm.Annotation
-import Elm.CodeGen
 import Elm.Package
 import Elm.Parser
 import Elm.Syntax.Declaration exposing (Declaration)
@@ -18,13 +17,12 @@ import Elm.TypeInference
 import Elm.TypeInference.InferError
 import Elm.TypeInference.Type
 import Elm.Version
-import FastDict as Dict exposing (Dict)
 import IdDict
 import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction(..), Value(..))
 import Parser exposing (DeadEnd)
 import Result.Extra
 import Result.MyExtra
-import ToString exposing (errorToString)
+import ToString
 import Types exposing (BackendMsg(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParameterSelection, RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import Utilities exposing (extractNameFromDeclarationNode)
 

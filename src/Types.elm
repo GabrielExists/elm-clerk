@@ -39,7 +39,6 @@ type alias FrontendModel =
     , functions : IdDict FunctionName Function
     , constants : IdDict FunctionName Constant
     , outputs : IdDict FunctionName Output
-    , runOnHost : Bool
     , depMainProject : Maybe Elm.Project.ApplicationInfo
     , dependencies : List DependencyBundle
     , depTotalDependencies : Int
@@ -228,7 +227,6 @@ type FrontendMsg
     | InteractiveUpdated ( FunctionName, ParameterName ) RawInteractiveValue
     | CheckGenerateOutputs
     | ReloadFunction FunctionName Int
-    | RunOnHostChanged Bool
     | PollScroll
     | PollRefresh
     | NewScroll Float
