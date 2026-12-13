@@ -1,5 +1,6 @@
 module GetHostText exposing (..)
 
+import ClerkFile exposing (fileFromClerkFile)
 import Dict as SlowDict
 import Elm
 import Elm.Package
@@ -12,14 +13,14 @@ import Parser exposing (DeadEnd)
 import Result.Extra
 import Result.MyExtra
 import Selection
-import Types exposing (BackendMsg(..), Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 
 
-getHostText : FullCode -> FullCode -> Elm.TypeInference.Project -> String
-getHostText fullSource defaultViewersSource project =
+getHostText : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> String
+getHostText sourceFile defaultViewersFile project =
     let
         ( errors, selections ) =
-            Selection.makeDeclarationSelections fullSource defaultViewersSource project
+            Selection.makeDeclarationSelections sourceFile defaultViewersFile project
                 |> List.map Tuple.second
                 |> Result.MyExtra.collectBoth
     in
@@ -66,22 +67,17 @@ dependencyNameToString ( name, version ) =
     Elm.Package.toString name ++ Elm.Version.toString version
 
 
-maybeProject : List FullCode -> List Elm.TypeInference.Dependency -> Result Error Elm.TypeInference.Project
+maybeProject : List ClerkFile -> List Elm.TypeInference.Dependency -> Result Error Elm.TypeInference.Project
 maybeProject sources dependencies =
     let
-        result : Result Error (List File)
-        result =
-            Result.Extra.combine (List.map makeFile sources)
+        files =
+            List.map fileFromClerkFile sources
     in
-    result
-        |> Result.andThen
-            (\files ->
-                Elm.TypeInference.init
-                    { directDependencies = [ "elm/core", "elm/html" ]
-                    , allDependencies = dependencies
-                    , sourcesToResolveAmbiguity = SlowDict.empty
-                    , projectPackageName = Nothing
-                    , projectFiles = files
-                    }
-                    |> Result.mapError InferenceProjectError
-            )
+    Elm.TypeInference.init
+        { directDependencies = [ "elm/core", "elm/html" ]
+        , allDependencies = dependencies
+        , sourcesToResolveAmbiguity = SlowDict.empty
+        , projectPackageName = Nothing
+        , projectFiles = files
+        }
+        |> Result.mapError InferenceProjectError

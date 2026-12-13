@@ -28,9 +28,9 @@ import Url exposing (Url)
 type alias FrontendModel =
     { key : Key
     , currentFileName : Maybe FileName
-    , source : Maybe FullCode
-    , defaultViewers : Maybe FullCode
-    , checksum : Maybe Checksum
+    , sourceFile : Maybe ClerkFile
+    , sourceChecksum : Maybe Checksum
+    , defaultViewersFile : Maybe ClerkFile
     , error : String
     , fileList : List FileName
     , sections : List Section
@@ -119,7 +119,11 @@ type InputSection
 
 
 type alias ClerkFile =
-    { moduleDefinition : Node Module, imports : List (Node Import), sections : List InputSection }
+    { moduleDefinition : Node Module
+    , imports : List (Node Import)
+    , sections : List InputSection
+    , checksum : String
+    }
 
 
 {-| Dictionary of (FunctionName,ParameterName) to user-provided value for that param
@@ -216,6 +220,7 @@ type FrontendMsg
     | Startup4FetchedElmJson (Result Http.Error Elm.Project.Project)
     | Startup5FetchedDependency (Result Http.Error DependencyBundle)
     | Startup6FetchedDefaults (Result Http.Error String)
+    | Startup7CreateSelections
     | Open1FileName FileName
     | Open2FetchedFile (Result Http.Error String)
     | Open3AttemptCalculation

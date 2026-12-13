@@ -6,6 +6,7 @@ import Browser.Dom
 import Browser.Navigation as Nav
 import Chart as C
 import Chart.Attributes as CA
+import ClerkFile exposing (fileFromClerkFile, parseFile)
 import Cmd.Extra exposing (add, pure, with)
 import Common exposing (notifyIn)
 import Element exposing (Attribute, Element, clipX, el, fill, height, maximum, paddingEach, paragraph, scrollbarX, scrollbarY, shrink, text, width)
@@ -23,6 +24,7 @@ import Elm.Parser.Imports exposing (importDefinition)
 import Elm.Parser.Layout as Layout
 import Elm.Parser.Modules exposing (moduleDefinition)
 import Elm.Project exposing (Project(..))
+import Elm.Syntax.Comments as Comments
 import Elm.Syntax.Declaration exposing (Declaration(..))
 import Elm.Syntax.Expression exposing (Expression)
 import Elm.Syntax.File exposing (File)
@@ -99,9 +101,9 @@ init : Url.Url -> Nav.Key -> ( Model, Cmd FrontendMsg )
 init _ key =
     ( { key = key
       , currentFileName = Nothing
-      , source = Nothing
-      , defaultViewers = Nothing
-      , checksum = Nothing
+      , sourceFile = Nothing
+      , sourceChecksum = Nothing
+      , defaultViewersFile = Nothing
       , error = ""
       , fileList = []
       , sections = []
@@ -152,13 +154,22 @@ update msg model =
         Startup3FetchedFile result ->
             case result of
                 Ok source ->
-                    pure
-                        { model
-                            | source = source |> FullCode |> Just
-                        }
-                        |> add (notifyIn CheckGenerateOutputs 100)
-                        |> add
-                            (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
+                    case parseFile (FullCode source) of
+                        Ok sourceFile ->
+                            pure
+                                { model
+                                    | sourceFile = sourceFile |> Just
+                                    , sections = simpleSectionsFromClerkFile sourceFile
+                                }
+                                |> add (notifyIn CheckGenerateOutputs 100)
+                                |> add
+                                    (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
+
+                        Err deadEnds ->
+                            deadEnds
+                                |> ToString.deadEndsToStrings
+                                |> String.join "\n"
+                                |> handleTextError model
 
                 Err error ->
                     handleHtmlError model error "Open4FetchedFile"
@@ -256,64 +267,78 @@ update msg model =
 
         Startup6FetchedDefaults result ->
             case result of
-                Ok defaultViewersText ->
-                    case model.source of
-                        Just source ->
-                            let
-                                extractDirectDeps : Project -> List String
-                                extractDirectDeps project =
-                                    case project of
-                                        Application applicationInfo ->
-                                            applicationInfo.depsDirect
-                                                |> List.map Tuple.first
-                                                |> List.map Elm.Package.toString
+                Ok defaultViewerText ->
+                    case parseFile (FullCode defaultViewerText) of
+                        Ok defaultViewersFile ->
+                            pure
+                                { model
+                                    | defaultViewersFile = defaultViewersFile |> Just
+                                }
+                                |> add (notifyIn Startup7CreateSelections 20)
 
-                                        Package packageInfo ->
-                                            packageInfo.deps
-                                                |> List.map Tuple.first
-                                                |> List.map Elm.Package.toString
-
-                                dependencies : List Elm.TypeInference.Dependency
-                                dependencies =
-                                    model.dependencies
-                                        |> List.map
-                                            (\bundle ->
-                                                { name = bundle.name |> Tuple.first |> Elm.Package.toString
-                                                , dependencies = extractDirectDeps bundle.project
-                                                , modules = bundle.docs
-                                                }
-                                            )
-
-                                projectResult : Result Error Elm.TypeInference.Project
-                                projectResult =
-                                    maybeProject [ source, FullCode defaultViewersText ] dependencies
-                            in
-                            case projectResult of
-                                Ok project ->
-                                    let
-                                        pair =
-                                            pure
-                                                { model
-                                                    | depInferenceProject = Just project
-                                                    , defaultViewers = FullCode defaultViewersText |> Just
-                                                }
-                                    in
-                                    case model.currentFileName of
-                                        Just fileName ->
-                                            pair
-                                                |> add (notifyIn (Open1FileName fileName) 10)
-
-                                        Nothing ->
-                                            pair
-
-                                Err error ->
-                                    handleError model error
-
-                        Nothing ->
-                            { model | error = "Requested new source when there was no source yet" } |> pure
+                        Err deadEnds ->
+                            deadEnds
+                                |> ToString.deadEndsToStrings
+                                |> String.join "\n"
+                                |> handleTextError model
 
                 Err error ->
-                    handleHtmlError model error "Open10FetchedDefaults"
+                    handleHtmlError model error "Open4FetchedFile"
+
+        Startup7CreateSelections ->
+            case ( model.sourceFile, model.defaultViewersFile ) of
+                ( Just sourceFile, Just defaultViewersFile ) ->
+                    let
+                        extractDirectDeps : Project -> List String
+                        extractDirectDeps project =
+                            case project of
+                                Application applicationInfo ->
+                                    applicationInfo.depsDirect
+                                        |> List.map Tuple.first
+                                        |> List.map Elm.Package.toString
+
+                                Package packageInfo ->
+                                    packageInfo.deps
+                                        |> List.map Tuple.first
+                                        |> List.map Elm.Package.toString
+
+                        dependencies : List Elm.TypeInference.Dependency
+                        dependencies =
+                            model.dependencies
+                                |> List.map
+                                    (\bundle ->
+                                        { name = bundle.name |> Tuple.first |> Elm.Package.toString
+                                        , dependencies = extractDirectDeps bundle.project
+                                        , modules = bundle.docs
+                                        }
+                                    )
+
+                        projectResult : Result Error Elm.TypeInference.Project
+                        projectResult =
+                            maybeProject [ sourceFile, defaultViewersFile ] dependencies
+                    in
+                    case projectResult of
+                        Ok project ->
+                            let
+                                pair =
+                                    pure
+                                        { model
+                                            | depInferenceProject = Just project
+                                        }
+                            in
+                            case model.currentFileName of
+                                Just fileName ->
+                                    pair
+                                        |> add (notifyIn (Open1FileName fileName) 10)
+
+                                Nothing ->
+                                    pair
+
+                        Err error ->
+                            handleError model error
+
+                ( _, _ ) ->
+                    { model | error = "Requested new source when there was no source yet" } |> pure
 
         Open1FileName fileName ->
             ( { model
@@ -326,13 +351,29 @@ update msg model =
         Open2FetchedFile result ->
             case result of
                 Ok source ->
-                    if makeChecksum (FullCode source) |> Just |> checksumEqual Nothing |> not then
-                        ( { model | source = source |> FullCode |> Just }
-                        , Cmd.batch
-                            [ notifyIn CheckGenerateOutputs 100
-                            , notifyIn Open3AttemptCalculation 200
-                            ]
-                        )
+                    let
+                        checksum =
+                            makeChecksum (FullCode source)
+                    in
+                    if checksum |> Just |> checksumEqual model.sourceChecksum |> not then
+                        case parseFile (FullCode source) of
+                            Ok sourceFile ->
+                                ( { model
+                                    | sourceFile = sourceFile |> Just
+                                    , sections = simpleSectionsFromClerkFile sourceFile
+                                    , sourceChecksum = Just checksum
+                                  }
+                                , Cmd.batch
+                                    [ notifyIn CheckGenerateOutputs 100
+                                    , notifyIn Open3AttemptCalculation 200
+                                    ]
+                                )
+
+                            Err deadEnds ->
+                                deadEnds
+                                    |> ToString.deadEndsToStrings
+                                    |> String.join "\n"
+                                    |> handleTextError model
 
                     else
                         pure model
@@ -346,12 +387,12 @@ update msg model =
                     ( model, notifyIn Open3AttemptCalculation 500 )
 
                 Just project ->
-                    case ( model.source, model.defaultViewers ) of
-                        ( Just source, Just defaultViewers ) ->
-                            ( evaluateFullSource source defaultViewers project model
+                    case ( model.sourceFile, model.defaultViewersFile ) of
+                        ( Just sourceFile, Just defaultViewersFile ) ->
+                            ( evaluateFullSource sourceFile defaultViewersFile project model
                             , Http.post
                                 { url = "/_x/write/src/Host.elm"
-                                , body = Http.stringBody "application/text" (getHostText source defaultViewers project)
+                                , body = Http.stringBody "application/text" (getHostText sourceFile defaultViewersFile project)
                                 , expect = Http.expectWhatever Open4WroteHost
                                 }
                             )
@@ -404,7 +445,7 @@ update msg model =
             )
 
         CheckGenerateOutputs ->
-            case ( IdDict.isEmpty model.functions, Maybe.Extra.isJust model.source, IdDict.isEmpty model.outputs ) of
+            case ( IdDict.isEmpty model.functions, Maybe.Extra.isJust model.sourceFile, IdDict.isEmpty model.outputs ) of
                 ( False, True, True ) ->
                     let
                         newOutputs =
@@ -608,113 +649,30 @@ handleError model error =
     )
 
 
+simpleSectionsFromClerkFile : ClerkFile -> List Section
+simpleSectionsFromClerkFile clerkFile =
+    clerkFile.sections
+        |> List.map
+            (\section ->
+                case section of
+                    CommentInputSection (Node _ markdown) ->
+                        makeInputCommentSection markdown
 
--- PARSING TEXT INPUT
-
-
-extractFromRange : Range -> String -> Code
-extractFromRange range source =
-    "TODO IMPLEMENT SOURCE EXTRACTION"
-        |> Code
-
-
-parseSections : FullCode -> Result (List DeadEnd) (List InputSection)
-parseSections (FullCode fullSource) =
-    let
-        normalizedSource =
-            fullSource
-                |> String.replace "\u{000D}\n" "\n"
-
-        newSectionRegex : Regex.Regex
-        newSectionRegex =
-            Maybe.withDefault Regex.never <|
-                Regex.fromString "\n\n+(?=[^\\s])"
-
-        fileDeclarations : ParserFast.Parser (List InputSection)
-        fileDeclarations =
-            ParserFast.loopWhileSucceeds
-                (Layout.moduleLevelIndentationFollowedBy
-                    (ParserFast.map2
-                        (\declarationParsed commentsAfter ->
-                            commentsToSections declarationParsed.comments
-                                ++ [ DeclarationInputSection (extractFromRange (declarationParsed.syntax |> Node.range) normalizedSource) declarationParsed.syntax ]
-                                ++ commentsToSections commentsAfter
-                        )
-                        Elm.Parser.Declarations.declaration
-                        Layout.optimisticLayout
-                    )
-                )
-                []
-                (\newSections sections -> sections ++ newSections)
-                identity
-
-        commentsToSections : Rope (Node String) -> List InputSection
-        commentsToSections comments =
-            comments |> Rope.toList |> List.map (Node.map Markdown) |> List.map CommentInputSection
-
-        file : ParserFast.Parser ClerkFile
-        file =
-            ParserFast.map4
-                (\moduleDefinition moduleComments imports declarations ->
-                    { moduleDefinition = moduleDefinition.syntax
-                    , imports = imports.syntax
-                    , sections =
-                        commentsToSections moduleDefinition.comments
-                            ++ commentsToSections moduleComments
-                            ++ commentsToSections imports.comments
-                            ++ declarations
-                    }
-                )
-                (Layout.layoutStrictFollowedByWithComments
-                    moduleDefinition
-                )
-                (Layout.layoutStrictFollowedByComments
-                    (ParserFast.map2OrSucceed
-                        (\moduleDocumentation commentsAfter ->
-                            Rope.one moduleDocumentation |> Rope.filledPrependTo commentsAfter
-                        )
-                        Comments.moduleDocumentation
-                        Layout.layoutStrict
-                        Rope.empty
-                    )
-                )
-                (ParserWithComments.many importDefinition)
-                fileDeclarations
-
-        parser : ParserFast.Parser (List InputSection)
-        parser =
-            ParserFast.skipWhileWhitespaceFollowedBy
-                (ParserFast.loopWhileSucceeds
-                    (ParserFast.oneOf2
-                        (ParserFast.map (\x -> DeclarationInputSection (Code "") x.syntax) Elm.Parser.Declarations.declaration)
-                        (ParserFast.map (\x -> x |> Node.map Markdown |> CommentInputSection) Comments.singleLineComment)
-                        |> ParserFast.followedBySkipWhileWhitespace
-                    )
-                    []
-                    (\cell list -> cell :: list)
-                    (\list -> List.reverse list)
-                )
-    in
-    normalizedSource
-        |> ParserFast.run file
-        |> Result.map .sections
+                    DeclarationInputSection code _ ->
+                        CodeSection code
+            )
 
 
 
 -- SECTIONS EVALUATION
 
 
-evaluateFullSource : FullCode -> FullCode -> Elm.TypeInference.Project -> Model -> Model
-evaluateFullSource source defaultViewers project model =
+evaluateFullSource : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Model -> Model
+evaluateFullSource sourceFile defaultViewersFile project model =
     let
-        maybeFile : Result Error File
-        maybeFile =
-            makeFile source
-
         maybeEnv : Result Error Env
         maybeEnv =
-            maybeFile
-                |> Result.andThen Eval.Module.buildInitialEnv
+            Eval.Module.buildInitialEnv (fileFromClerkFile sourceFile)
 
         ( sections, ( functions, constants ) ) =
             evaluateSections
@@ -724,34 +682,30 @@ evaluateFullSource source defaultViewers project model =
                  else
                     model.runOnHost
                 )
-                source
-                defaultViewers
+                sourceFile
+                defaultViewersFile
                 project
                 maybeEnv
     in
     { model
-        | source = Just source
-        , functions = functions
+        | functions = functions
         , constants = constants
         , sections = sections
     }
 
 
-evaluateSections : Bool -> FullCode -> FullCode -> Elm.TypeInference.Project -> Result Error Env -> ( List Section, ( IdDict FunctionName Types.Function, IdDict FunctionName Types.Constant ) )
-evaluateSections runOnHost source defaultViewers project maybeEnv =
+evaluateSections : Bool -> ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Result Error Env -> ( List Section, ( IdDict FunctionName Types.Function, IdDict FunctionName Types.Constant ) )
+evaluateSections runOnHost sourceFile defaultViewersFile project maybeEnv =
     let
         viewersResult : Result Error ( IdDict TypeName Elm.Expression, List String )
         viewersResult =
-            Selection.makeAllViewersAndName source defaultViewers project
-
-        sectionsResult : Result (List DeadEnd) (List InputSection)
-        sectionsResult =
-            Debug.log "parseSections source" (parseSections source)
+            Selection.makeAllViewersAndName sourceFile defaultViewersFile project
 
         ( evaluatedSections, functions, constants ) =
-            case ( viewersResult, sectionsResult ) of
-                ( Ok ( viewers, userFileName ), Ok sections ) ->
-                    sections
+            case viewersResult of
+                Ok ( viewers, userFileName ) ->
+                    sourceFile
+                        |> .sections
                         |> List.foldr
                             (\section ( list, currentFunctions, currentConstants ) ->
                                 let
@@ -783,13 +737,7 @@ evaluateSections runOnHost source defaultViewers project maybeEnv =
                             , IdDict.empty (\(FunctionName functionName) -> functionName)
                             )
 
-                ( _, Err deadEnds ) ->
-                    ( [ ErrorSection (ToString.deadEndsToStrings deadEnds |> List.map OutputError) ]
-                    , IdDict.empty (\(FunctionName functionName) -> functionName)
-                    , IdDict.empty (\(FunctionName functionName) -> functionName)
-                    )
-
-                ( Err error, _ ) ->
+                Err error ->
                     ( [ ErrorSection [ ToString.errorToString error |> OutputError ] ]
                     , IdDict.empty (\(FunctionName functionName) -> functionName)
                     , IdDict.empty (\(FunctionName functionName) -> functionName)
@@ -855,22 +803,24 @@ evaluateSection runOnHost viewers project userFileName maybeEnv inputSection =
                     , Nothing
                     )
 
-        CommentInputSection (Node _ (Markdown text)) ->
-            ( (let
-                contents =
-                    String.dropLeft 2 text
-               in
-               if String.startsWith " " contents then
-                String.dropLeft 1 contents
+        CommentInputSection (Node _ markdown) ->
+            ( makeInputCommentSection markdown, Nothing, Nothing )
 
-               else
-                contents
-              )
-                |> Markdown
-                |> MarkdownSection
-            , Nothing
-            , Nothing
-            )
+
+makeInputCommentSection : Markdown -> Section
+makeInputCommentSection (Markdown text) =
+    (let
+        contents =
+            String.dropLeft 2 text
+     in
+     if String.startsWith " " contents then
+        String.dropLeft 1 contents
+
+     else
+        contents
+    )
+        |> Markdown
+        |> MarkdownSection
 
 
 makeConstant functionName declaration =
@@ -1128,7 +1078,7 @@ view model =
                     --        |> Maybe.withDefault []
                     --        |> List.map (\source -> viewCode (Code (getHostText source model.functions model.constants)))
                     --   )
-                    ++ (case ( model.source, model.currentFileName, model.error ) of
+                    ++ (case ( model.sourceFile, model.currentFileName, model.error ) of
                             ( Just _, _, _ ) ->
                                 model.sections
                                     |> List.map

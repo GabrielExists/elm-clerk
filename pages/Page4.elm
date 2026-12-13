@@ -84,7 +84,7 @@ parenthesized text =
 
 parenthesizedList : List String
 parenthesizedList =
-    List.map parenthesized (List.map String.fromInt list)
+    List.map parenthesized (List.map String.fromInt (List.map increment list))
 
 
 parenthesizedListTwo : List String

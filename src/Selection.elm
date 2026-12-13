@@ -1,6 +1,7 @@
 module Selection exposing (..)
 
 import Boundary
+import ClerkFile exposing (fileFromClerkFile)
 import Dict as SlowDict
 import Elm
 import Elm.Annotation
@@ -24,13 +25,13 @@ import Parser exposing (DeadEnd)
 import Result.Extra
 import Result.MyExtra
 import ToString exposing (errorToString)
-import Types exposing (BackendMsg(..), Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParameterSelection, RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), ParameterSelection, RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import Utilities exposing (extractNameFromDeclarationNode)
 
 
-makeDeclarationSelections : FullCode -> FullCode -> Elm.TypeInference.Project -> List ( FunctionName, Result (List String) Selection )
-makeDeclarationSelections fullSource defaultViewersSource project =
-    case ( makeViewers fullSource project, makeViewers defaultViewersSource project ) of
+makeDeclarationSelections : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> List ( FunctionName, Result (List String) Selection )
+makeDeclarationSelections sourceFile defaultViewersFile project =
+    case ( makeViewers sourceFile project, makeViewers defaultViewersFile project ) of
         ( Ok ( userFileName, userDeclarations, userViewers ), Ok ( _, _, defaultViewers ) ) ->
             userDeclarations
                 |> List.reverse
@@ -41,9 +42,9 @@ makeDeclarationSelections fullSource defaultViewersSource project =
             []
 
 
-makeAllViewersAndName : FullCode -> FullCode -> Elm.TypeInference.Project -> Result Error ( IdDict TypeName Elm.Expression, List String )
-makeAllViewersAndName fullSource defaultViewersSource project =
-    case ( makeViewers fullSource project, makeViewers defaultViewersSource project ) of
+makeAllViewersAndName : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Result Error ( IdDict TypeName Elm.Expression, List String )
+makeAllViewersAndName sourceFile defaultViewersFile project =
+    case ( makeViewers sourceFile project, makeViewers defaultViewersFile project ) of
         ( Ok ( userFileName, _, userViewers ), Ok ( _, _, defaultViewers ) ) ->
             Ok ( IdDict.overwrite defaultViewers userViewers, userFileName )
 
@@ -168,30 +169,24 @@ makeParameterSelection pair =
                 |> Err
 
 
-makeViewers : FullCode -> Elm.TypeInference.Project -> Result Error ( List String, List (Node Declaration), IdDict TypeName Elm.Expression )
-makeViewers source project =
+makeViewers : ClerkFile -> Elm.TypeInference.Project -> Result Error ( List String, List (Node Declaration), IdDict TypeName Elm.Expression )
+makeViewers sourceFile project =
     let
-        maybeFile : Result Error File
-        maybeFile =
-            makeFile source
+        file : File
+        file =
+            fileFromClerkFile sourceFile
 
         maybeFileName : List String
         maybeFileName =
-            maybeFile
-                |> Result.map .moduleDefinition
-                |> Result.map Node.value
-                |> Result.map Module.moduleName
-                |> Result.withDefault []
+            file
+                |> .moduleDefinition
+                |> Node.value
+                |> Module.moduleName
 
         declarations : List (Node Declaration)
         declarations =
-            Result.toMaybe maybeFile
-                |> Maybe.map
-                    (\file ->
-                        file
-                            |> .declarations
-                    )
-                |> Maybe.withDefault []
+            file
+                |> .declarations
 
         getFunctionInput : Elm.TypeInference.Type.Type -> Maybe Elm.TypeInference.Type.Type
         getFunctionInput inputType =
