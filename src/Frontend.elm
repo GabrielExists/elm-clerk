@@ -38,11 +38,13 @@ import Markdown.Parser
 import Markdown.Renderer
 import Markdown.Renderer.ElmUi
 import Maybe.Extra
-import SectionsHost
+import Result.MyExtra
+import SectionsHost exposing (generateOutputHost)
 import SectionsInterpreter exposing (makeInputCommentSection)
+import Selection
 import Task exposing (Task)
-import ToString exposing (errorToString, httpErrorToString)
-import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import ToString exposing (errorToString, httpErrorToString, unpackFunctionName)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import UI.Source as Source
 import Url
 import Value
@@ -79,8 +81,8 @@ init _ key =
       , fileList = []
       , sections = []
       , interactives = Interactives.empty
-      , functions = IdDict.empty (\(FunctionName functionName) -> functionName)
-      , constants = IdDict.empty (\(FunctionName functionName) -> functionName)
+      , interpreterFunctions = IdDict.empty (\(FunctionName functionName) -> functionName)
+      , selections = IdDict.empty (\(FunctionName functionName) -> functionName)
       , outputs = IdDict.empty (\(FunctionName functionName) -> functionName)
       , reloadRequests = IdDict.empty (\(FunctionName functionName) -> functionName)
       , depMainProject = Nothing
@@ -131,7 +133,6 @@ update msg model =
                                     | sourceFile = sourceFile |> Just
                                     , sections = simpleSectionsFromClerkFile sourceFile
                                 }
-                                |> add (notifyIn CheckGenerateOutputs 100)
                                 |> add
                                     (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
 
@@ -334,8 +335,7 @@ update msg model =
                                     , sourceChecksum = Just checksum
                                   }
                                 , Cmd.batch
-                                    [ notifyIn CheckGenerateOutputs 100
-                                    , notifyIn Open3AttemptCalculation 200
+                                    [ notifyIn Open3AttemptCalculation 200
                                     ]
                                 )
 
@@ -359,16 +359,42 @@ update msg model =
                 Just project ->
                     case ( model.sourceFile, model.defaultViewersFile ) of
                         ( Just sourceFile, Just defaultViewersFile ) ->
-                            ( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
+                            let
+                                maybeSelections =
+                                    Selection.makeDeclarationSelections sourceFile defaultViewersFile project
+
+                                ( errors, selections ) =
+                                    maybeSelections
+                                        |> List.map Tuple.second
+                                        |> Result.MyExtra.collectBoth
+
+                                selectionsDict : IdDict FunctionName Selection
+                                selectionsDict =
+                                    IdDict.fromList unpackFunctionName (List.map (\selection -> ( selection.name, selection )) selections)
+
+                                newModel : Model
+                                newModel =
+                                    { model
+                                        | selections = selectionsDict
+                                        , outputs = SectionsHost.generateOutputsHost selectionsDict model.interactives
+                                        , sections = SectionsHost.evaluateSectionsHost selectionsDict sourceFile defaultViewersFile project
+                                    }
+                            in
+                            ( if List.isEmpty errors then
+                                newModel
+
+                              else
+                                { newModel | error = String.join "\n" (List.concat errors) }
+                              --( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
                             , Http.post
                                 { url = "/_x/write/src/Host.elm"
-                                , body = Http.stringBody "application/text" (getHostText sourceFile defaultViewersFile project)
+                                , body = Http.stringBody "application/text" (getHostText maybeSelections)
                                 , expect = Http.expectWhatever Open4WroteHost
                                 }
                             )
 
                         _ ->
-                            handleTextError model "Missing source or default viewers at calculation. They should always be filled at this point."
+                            handleTextError model "Missing source or default viewers file at calculation. They should always be filled at this point."
 
         Open4WroteHost _ ->
             pure model
@@ -414,38 +440,48 @@ update msg model =
                 ]
             )
 
-        CheckGenerateOutputs ->
-            case ( IdDict.isEmpty model.functions, Maybe.Extra.isJust model.sourceFile, IdDict.isEmpty model.outputs ) of
-                ( False, True, True ) ->
-                    let
-                        newOutputs =
-                            IdDict.map
-                                (\_ { function, declaration } ->
-                                    SectionsInterpreter.applyPartiallyApplied model.interactives function declaration
-                                )
-                                model.functions
-                    in
-                    ( { model | outputs = newOutputs }, Cmd.none )
-
-                _ ->
-                    pure model
-
+        --case ( IdDict.isEmpty model.interpreterFunctions, Maybe.Extra.isJust model.sourceFile, IdDict.isEmpty model.outputs ) of
+        --    ( False, True, True ) ->
+        --        let
+        --            newOutputs =
+        --                IdDict.map
+        --                    (\_ { function, declaration } ->
+        --                        SectionsInterpreter.applyPartiallyApplied model.interactives function declaration
+        --                    )
+        --                    model.interpreterFunctions
+        --        in
+        --        pure { model | outputs = newOutputs }
+        --
+        --    _ ->
+        --        pure model
         ReloadFunction functionName requestIndex ->
             if requestIndex == (IdDict.get functionName model.reloadRequests |> Maybe.withDefault 0) then
                 let
                     newOutput : Result OutputError OutputValue
                     newOutput =
-                        calculateOutput
-                            True
-                            model.interactives
-                            model.functions
-                            functionName
+                        IdDict.get functionName model.selections
+                            |> Result.fromMaybe ("Couldn't find parse results for function " ++ unpackFunctionName functionName ++ "." |> OutputError)
+                            |> Result.andThen (generateOutputHost model.interactives functionName)
                 in
                 ( { model | outputs = IdDict.insert functionName newOutput model.outputs }, Cmd.none )
 
             else
                 pure model
 
+        --if requestIndex == (IdDict.get functionName model.reloadRequests |> Maybe.withDefault 0) then
+        --    let
+        --        newOutput : Result OutputError OutputValue
+        --        newOutput =
+        --            calculateOutput
+        --                True
+        --                model.interactives
+        --                model.interpreterFunctions
+        --                functionName
+        --    in
+        --    ( { model | outputs = IdDict.insert functionName newOutput model.outputs }, Cmd.none )
+        --
+        --else
+        --    pure model
         PollScroll ->
             let
                 checkViewport : Cmd FrontendMsg
@@ -501,7 +537,7 @@ updateFromBackend msg model =
                             }
 
                     Nothing ->
-                        notifyIn CheckGenerateOutputs 100
+                        Cmd.none
                 ]
             )
 
@@ -693,7 +729,7 @@ view model =
                                     |> List.map
                                         (viewSection
                                             model.outputs
-                                            model.functions
+                                            model.selections
                                             model.interactives
                                         )
 
@@ -760,8 +796,8 @@ viewFileListItem (FileName listItem) =
 --, label : Label msg
 
 
-viewSection : IdDict FunctionName Output -> IdDict FunctionName Function -> Interactives -> Section -> Element FrontendMsg
-viewSection outputs functions interactives section =
+viewSection : IdDict FunctionName Output -> IdDict FunctionName Selection -> Interactives -> Section -> Element FrontendMsg
+viewSection outputs selections interactives section =
     let
         transform : Result OutputError OutputValue -> Result OutputError OutputValue
         transform valueResult =
@@ -795,19 +831,19 @@ viewSection outputs functions interactives section =
 
             InteractiveSection code functionName ->
                 [ viewCode code ]
-                    ++ (case Maybe.map2 Tuple.pair (IdDict.get functionName outputs) (IdDict.get functionName functions) of
+                    ++ (case Maybe.map2 Tuple.pair (IdDict.get functionName outputs) (IdDict.get functionName selections) of
                             Nothing ->
                                 [ viewOutputError (OutputError "Evaluating...") ]
 
-                            Just ( output, function ) ->
+                            Just ( output, selection ) ->
                                 [ Element.row
                                     [ width fill
                                     , Element.Background.color (Element.rgb255 240 240 240)
                                     , Element.paddingXY (graySidePadding - 9) 0
                                     ]
-                                    (List.map
-                                        (viewInteractive interactives functionName)
-                                        function.pairs
+                                    (selection.parameters
+                                        |> List.map
+                                            (\parameter -> viewInteractive interactives functionName ( parameter.parameterName, parameter.typeName ))
                                     )
                                 , case transform output of
                                     Ok value ->

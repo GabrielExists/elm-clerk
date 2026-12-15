@@ -1,15 +1,20 @@
 module SectionsHost exposing (..)
 
 import Boundary
+import Elm
 import Elm.Syntax.Declaration exposing (Declaration(..))
 import Elm.Syntax.Node as Node exposing (Node(..))
+import Elm.TypeInference
 import FastDict as Dict exposing (Dict)
 import Host
 import IdDict
 import Interactives
 import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction(..), Value(..))
 import Result.Extra
-import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Selection exposing (makeDeclarationSelection)
+import ToString exposing (unpackParameterName)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Utilities exposing (extractNameFromDeclaration)
 
 
 applyPartiallyAppliedHost : Interactives -> PartiallyAppliedFunction -> (List Value -> Output) -> FunctionName -> Declaration -> Output
@@ -53,3 +58,109 @@ hostFunctionList : Dict String (List Value -> Output)
 hostFunctionList =
     Host.functionList
         |> Dict.fromList
+
+
+generateOutputsHost : IdDict FunctionName Selection -> Interactives -> IdDict FunctionName Output
+generateOutputsHost selections interactives =
+    IdDict.map
+        (\functionName -> generateOutputHost interactives (FunctionName functionName))
+        selections
+
+
+generateOutputHost : Interactives -> FunctionName -> Selection -> Output
+generateOutputHost interactives (FunctionName functionName) selection =
+    case Dict.get functionName hostFunctionList of
+        Just function ->
+            selection.parameters
+                |> List.map
+                    (\parameter ->
+                        case Interactives.get ( selection.name, parameter.parameterName ) interactives of
+                            Just interactive ->
+                                parameter.typeNode.conversion interactive
+
+                            Nothing ->
+                                ("No value for " ++ unpackParameterName parameter.parameterName ++ " yet!") |> OutputError |> Err
+                    )
+                |> Result.Extra.combine
+                |> Result.andThen function
+
+        Nothing ->
+            "Couldn't find function in host function list. Wait for reload?" |> OutputError |> Err
+
+
+evaluateSectionsHost : IdDict FunctionName Selection -> ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> List Section
+evaluateSectionsHost selections sourceFile defaultViewersFile project =
+    let
+        viewersResult : Result Error ( IdDict TypeName Elm.Expression, List String )
+        viewersResult =
+            Selection.makeAllViewersAndName sourceFile defaultViewersFile project
+
+        evaluatedSections =
+            case viewersResult of
+                Ok ( viewers, userFileName ) ->
+                    sourceFile
+                        |> .sections
+                        |> List.map (evaluateSectionHost selections)
+
+                Err error ->
+                    [ ErrorSection [ ToString.errorToString error |> OutputError ] ]
+    in
+    evaluatedSections
+
+
+evaluateSectionHost : IdDict FunctionName Selection -> InputSection -> Section
+evaluateSectionHost selections inputSection =
+    case inputSection of
+        DeclarationInputSection source ((Node _ declaration) as declarationNode) ->
+            let
+                functionNameString =
+                    extractNameFromDeclaration declaration
+
+                functionName =
+                    FunctionName functionNameString
+            in
+            case IdDict.get functionName selections of
+                Just selection ->
+                    if List.length selection.parameters == 0 then
+                        EvaluatedSection source
+                            (case Dict.get functionNameString hostFunctionList of
+                                Just hostFunction ->
+                                    hostFunction []
+
+                                Nothing ->
+                                    Err (OutputError "Host functions not yet written to file, because this constant was not found.")
+                            )
+
+                    else
+                        InteractiveSection source functionName
+
+                Nothing ->
+                    ErrorSection [ "Section wasn't a declaration" |> OutputError ]
+
+        CommentInputSection (Node _ markdown) ->
+            makeInputCommentSectionHost markdown
+
+
+makeConstant : a -> Declaration -> Maybe ( a, Constant )
+makeConstant functionName declaration =
+    Boundary.declarationTypeAnnotation declaration
+        |> Result.map Boundary.bigAnnotationToList
+        |> Result.andThen Boundary.parseReturnType
+        |> Result.toMaybe
+        |> Maybe.map (\typeName -> ( functionName, Types.Constant typeName ))
+
+
+makeInputCommentSectionHost : Markdown -> Section
+makeInputCommentSectionHost (Markdown text) =
+    (let
+        contents =
+            String.dropLeft 2 text
+     in
+     if String.startsWith " " contents then
+        String.dropLeft 1 contents
+
+     else
+        contents
+    )
+        |> Markdown
+        |> MarkdownSection

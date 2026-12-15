@@ -130,8 +130,7 @@ evaluateFullSource sourceFile defaultViewersFile project model =
                 maybeEnv
     in
     { model
-        | functions = functions
-        , constants = constants
+        | interpreterFunctions = functions
         , sections = sections
     }
 

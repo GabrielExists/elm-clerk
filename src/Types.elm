@@ -35,9 +35,9 @@ type alias FrontendModel =
     , fileList : List FileName
     , sections : List Section
     , interactives : Interactives
+    , selections : IdDict FunctionName Selection
     , reloadRequests : IdDict FunctionName Int
-    , functions : IdDict FunctionName Function
-    , constants : IdDict FunctionName Constant
+    , interpreterFunctions : IdDict FunctionName Function
     , outputs : IdDict FunctionName Output
     , depMainProject : Maybe Elm.Project.ApplicationInfo
     , dependencies : List DependencyBundle
@@ -225,7 +225,6 @@ type FrontendMsg
     | Open3AttemptCalculation
     | Open4WroteHost (Result Http.Error ())
     | InteractiveUpdated ( FunctionName, ParameterName ) RawInteractiveValue
-    | CheckGenerateOutputs
     | ReloadFunction FunctionName Int
     | PollScroll
     | PollRefresh

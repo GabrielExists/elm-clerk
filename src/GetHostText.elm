@@ -12,14 +12,14 @@ import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction
 import Parser exposing (DeadEnd)
 import Result.MyExtra
 import Selection
-import Types exposing (BackendMsg(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 
 
-getHostText : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> String
-getHostText sourceFile defaultViewersFile project =
+getHostText : List ( FunctionName, Result (List String) Selection ) -> String
+getHostText maybeSelections =
     let
         ( errors, selections ) =
-            Selection.makeDeclarationSelections sourceFile defaultViewersFile project
+            maybeSelections
                 |> List.map Tuple.second
                 |> Result.MyExtra.collectBoth
     in

@@ -10,6 +10,7 @@ import Eval.Types
 import Http
 import InterpreterTypes exposing (Error(..), EvalErrorData, PartiallyAppliedFunction(..), Value(..))
 import Parser exposing (DeadEnd)
+import Types exposing (FunctionName(..), ParameterName(..))
 import Value
 
 
@@ -486,3 +487,13 @@ expressionToString expression =
 
         GLSLExpression _ ->
             "GLSL"
+
+
+unpackParameterName : ParameterName -> String
+unpackParameterName (ParameterName text) =
+    text
+
+
+unpackFunctionName : FunctionName -> String
+unpackFunctionName (FunctionName text) =
+    text
