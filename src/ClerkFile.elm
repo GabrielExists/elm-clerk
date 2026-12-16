@@ -128,7 +128,25 @@ fileFromClerkFile clerkFile =
     }
 
 
+{-| Range extraction strongly inspired by lue-bird's implementation called "sourceExtractInRange" from elm-review-mini
+-}
 extractFromRange : Range -> String -> Code
 extractFromRange range source =
-    "TODO IMPLEMENT SOURCE EXTRACTION"
+    source
+        |> String.lines
+        |> List.drop (range.start.row - 1)
+        |> List.take (range.end.row - range.start.row + 1)
+        |> listLocalExtraLastMap (String.left (range.end.column - 1))
+        |> String.join "\n"
+        |> String.dropLeft (range.start.column - 1)
         |> Code
+
+
+listLocalExtraLastMap : (a -> a) -> (List a -> List a)
+listLocalExtraLastMap mapper lines =
+    case List.reverse lines of
+        [] ->
+            lines
+
+        first :: rest ->
+            List.reverse (mapper first :: rest)
