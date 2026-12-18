@@ -13,7 +13,7 @@ import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction
 import Result.Extra
 import Selection exposing (makeDeclarationSelection)
 import ToString exposing (unpackParameterName)
-import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, Selections, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import Utilities exposing (extractNameFromDeclaration)
 
 
@@ -60,35 +60,45 @@ hostFunctionList =
         |> Dict.fromList
 
 
-generateOutputsHost : IdDict FunctionName Selection -> Interactives -> IdDict FunctionName Output
+generateOutputsHost : Selections -> Interactives -> IdDict FunctionName Output
 generateOutputsHost selections interactives =
     IdDict.map
         (\functionName -> generateOutputHost interactives (FunctionName functionName))
         selections
 
 
-generateOutputHost : Interactives -> FunctionName -> Selection -> Output
-generateOutputHost interactives (FunctionName functionName) selection =
-    case Dict.get functionName hostFunctionList of
-        Just function ->
-            selection.parameters
-                |> List.map
-                    (\parameter ->
-                        case Interactives.get ( selection.name, parameter.parameterName ) interactives of
-                            Just interactive ->
-                                parameter.typeNode.conversion interactive
+generateOutputHost : Interactives -> FunctionName -> Result (List String) Selection -> Output
+generateOutputHost interactives (FunctionName functionName) selectionResult =
+    case selectionResult of
+        Err errors ->
+            errors
+                |> String.join "\n"
+                |> OutputError
+                |> Err
 
-                            Nothing ->
-                                ("No value for " ++ unpackParameterName parameter.parameterName ++ " yet!") |> OutputError |> Err
-                    )
-                |> Result.Extra.combine
-                |> Result.andThen function
+        Ok selection ->
+            case Dict.get functionName hostFunctionList of
+                Nothing ->
+                    "Couldn't find function in host function list. Wait for reload?" |> OutputError |> Err
 
-        Nothing ->
-            "Couldn't find function in host function list. Wait for reload?" |> OutputError |> Err
+                Just function ->
+                    selection.parameters
+                        |> List.map
+                            (\parameter ->
+                                case Interactives.get ( selection.name, parameter.parameterName ) interactives of
+                                    Just interactive ->
+                                        parameter.typeNode.conversion interactive
+
+                                    Nothing ->
+                                        OutputEmpty |> Err
+                             --Ok (OutputValue (Int 4))
+                             --("No value for " ++ unpackParameterName parameter.parameterName ++ " yet!") |> OutputError |> Err
+                            )
+                        |> Result.Extra.combine
+                        |> Result.andThen function
 
 
-evaluateSectionsHost : IdDict FunctionName Selection -> ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> List Section
+evaluateSectionsHost : Selections -> ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> List Section
 evaluateSectionsHost selections sourceFile defaultViewersFile project =
     let
         viewersResult : Result Error ( IdDict TypeName Elm.Expression, List String )
@@ -108,7 +118,7 @@ evaluateSectionsHost selections sourceFile defaultViewersFile project =
     evaluatedSections
 
 
-evaluateSectionHost : IdDict FunctionName Selection -> InputSection -> Section
+evaluateSectionHost : Selections -> InputSection -> Section
 evaluateSectionHost selections inputSection =
     case inputSection of
         DeclarationInputSection source ((Node _ declaration) as declarationNode) ->
@@ -120,7 +130,7 @@ evaluateSectionHost selections inputSection =
                     FunctionName functionNameString
             in
             case IdDict.get functionName selections of
-                Just selection ->
+                Just (Ok selection) ->
                     if List.length selection.parameters == 0 then
                         EvaluatedSection source
                             (case Dict.get functionNameString hostFunctionList of
@@ -133,6 +143,9 @@ evaluateSectionHost selections inputSection =
 
                     else
                         InteractiveSection source functionName
+
+                Just (Err errors) ->
+                    InteractiveSection source functionName
 
                 Nothing ->
                     ErrorSection [ "Section wasn't a declaration" |> OutputError ]

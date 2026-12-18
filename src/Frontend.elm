@@ -44,7 +44,7 @@ import SectionsInterpreter exposing (makeInputCommentSection)
 import Selection
 import Task exposing (Task)
 import ToString exposing (errorToString, httpErrorToString, unpackFunctionName)
-import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, Selections, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import UI.Source as Source
 import Url
 import Value
@@ -363,29 +363,20 @@ update msg model =
                                 maybeSelections =
                                     Selection.makeDeclarationSelections sourceFile defaultViewersFile project
 
-                                ( errors, selections ) =
-                                    maybeSelections
-                                        |> List.map Tuple.second
-                                        |> Result.MyExtra.collectBoth
-
-                                selectionsDict : IdDict FunctionName Selection
-                                selectionsDict =
-                                    IdDict.fromList unpackFunctionName (List.map (\selection -> ( selection.name, selection )) selections)
+                                selections : Selections
+                                selections =
+                                    IdDict.fromList unpackFunctionName maybeSelections
 
                                 newModel : Model
                                 newModel =
                                     { model
-                                        | selections = selectionsDict
-                                        , outputs = SectionsHost.generateOutputsHost selectionsDict model.interactives
-                                        , sections = SectionsHost.evaluateSectionsHost selectionsDict sourceFile defaultViewersFile project
+                                        | selections = selections
+                                        , outputs = SectionsHost.generateOutputsHost selections model.interactives
+                                        , sections = SectionsHost.evaluateSectionsHost selections sourceFile defaultViewersFile project
                                     }
                             in
-                            ( if List.isEmpty errors then
-                                newModel
-
-                              else
-                                { newModel | error = String.join "\n" (List.concat errors) }
-                              --( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
+                            --pure newModel
+                            ( newModel
                             , Http.post
                                 { url = "/_x/write/src/Host.elm"
                                 , body = Http.stringBody "application/text" (getHostText maybeSelections)
@@ -393,6 +384,7 @@ update msg model =
                                 }
                             )
 
+                        --( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
                         _ ->
                             handleTextError model "Missing source or default viewers file at calculation. They should always be filled at this point."
 
@@ -796,7 +788,7 @@ viewFileListItem (FileName listItem) =
 --, label : Label msg
 
 
-viewSection : IdDict FunctionName Output -> IdDict FunctionName Selection -> Interactives -> Section -> Element FrontendMsg
+viewSection : IdDict FunctionName Output -> Selections -> Interactives -> Section -> Element FrontendMsg
 viewSection outputs selections interactives section =
     let
         transform : Result OutputError OutputValue -> Result OutputError OutputValue
@@ -833,25 +825,41 @@ viewSection outputs selections interactives section =
                 [ viewCode code ]
                     ++ (case Maybe.map2 Tuple.pair (IdDict.get functionName outputs) (IdDict.get functionName selections) of
                             Nothing ->
-                                [ viewOutputError (OutputError "Evaluating...") ]
+                                if IdDict.member functionName outputs then
+                                    [ viewOutputError (OutputError "Function not in selectors") ]
 
-                            Just ( output, selection ) ->
-                                [ Element.row
-                                    [ width fill
-                                    , Element.Background.color (Element.rgb255 240 240 240)
-                                    , Element.paddingXY (graySidePadding - 9) 0
-                                    ]
-                                    (selection.parameters
-                                        |> List.map
-                                            (\parameter -> viewInteractive interactives functionName ( parameter.parameterName, parameter.typeName ))
-                                    )
-                                , case transform output of
-                                    Ok value ->
-                                        viewOutputValue value
+                                else if IdDict.member functionName selections then
+                                    [ viewOutputError (OutputError "Function not in outputs") ]
 
-                                    Err value ->
-                                        viewOutputError value
-                                ]
+                                else
+                                    [ viewOutputError (OutputError "Function not in selectors nor outputs") ]
+
+                            Just ( output, selectionResult ) ->
+                                case selectionResult of
+                                    Err errors ->
+                                        errors
+                                            |> String.join "\n"
+                                            |> OutputError
+                                            |> viewOutputError
+                                            |> List.singleton
+
+                                    Ok selection ->
+                                        [ Element.row
+                                            [ width fill
+                                            , Element.Background.color (Element.rgb255 240 240 240)
+                                            , Element.paddingXY (graySidePadding - 9) 0
+                                            ]
+                                            (selection.parameters
+                                                |> List.map
+                                                    (\parameter -> viewInteractive interactives functionName ( parameter.parameterName, parameter.typeName ))
+                                            )
+                                        , case transform output of
+                                            Ok value ->
+                                                viewOutputValue value
+
+                                            Err value ->
+                                                viewOutputError value
+                                        ]
                        )
 
             ErrorSection error ->
@@ -998,8 +1006,13 @@ viewOutputValue =
 viewOutputError : OutputError -> Element FrontendMsg
 viewOutputError =
     Element.Lazy.lazy
-        (\(OutputError output) ->
-            viewOutput output
+        (\output ->
+            case output of
+                OutputError error ->
+                    viewOutput error
+
+                OutputEmpty ->
+                    Element.none
         )
 
 

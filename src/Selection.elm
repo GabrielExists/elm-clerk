@@ -87,7 +87,7 @@ makeDeclarationSelection project viewers userFileName declaration =
                                 a =
                                     Debug.log "name" name
                             in
-                            Boundary.parseTogetherFromAnnotations (patterns |> List.map Node.value) annotations
+                            Debug.log "parseTogether" (Boundary.parseTogetherFromAnnotations (Debug.log "patterns" patterns |> List.map Node.value) annotations)
 
                         --annotations
                     in
@@ -128,6 +128,10 @@ makeDeclarationSelection project viewers userFileName declaration =
 
                         Err (OutputError error) ->
                             Err [ error ]
+                                |> (\x -> Just ( FunctionName name, x ))
+
+                        Err OutputEmpty ->
+                            Err []
                                 |> (\x -> Just ( FunctionName name, x ))
 
 

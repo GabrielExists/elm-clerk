@@ -34,6 +34,11 @@ map func (IdDict dict transform) =
     IdDict (Dict.map func dict) transform
 
 
+member : k -> IdDict k a -> Bool
+member key (IdDict dict transform) =
+    Dict.member (transform key) dict
+
+
 overwrite : IdDict kind value -> IdDict kind value -> IdDict kind value
 overwrite (IdDict dict transform) (IdDict newValues _) =
     Dict.merge Dict.insert (\key _ new acc -> Dict.insert key new acc) Dict.insert dict newValues Dict.empty

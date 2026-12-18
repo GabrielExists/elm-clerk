@@ -239,11 +239,25 @@ parseReturnType ann =
 
 parseTogether : List Pattern -> Declaration -> Int -> Result OutputError ( List ( ParameterName, TypeName ), TypeName )
 parseTogether patterns declaration numApplied =
+    let
+        patternsWithPlaceholders =
+            patterns
+                ++ [ VarPattern "_first"
+                   , VarPattern "_second"
+                   , VarPattern "_third"
+                   , VarPattern "_fourth"
+                   , VarPattern "_fifth"
+                   , VarPattern "_sixth"
+                   , VarPattern "_seventh"
+                   , VarPattern "_eighth"
+                   , VarPattern "_ninth"
+                   ]
+    in
     declarationTypeAnnotation declaration
         |> Result.map bigAnnotationToList
         |> Result.andThen
             (\ann ->
-                List.map2 Tuple.pair (List.drop numApplied patterns) ann
+                List.map2 Tuple.pair (List.drop numApplied patternsWithPlaceholders) ann
                     |> Result.Extra.combineMap parseTogetherSingle
                     |> Result.map List.concat
                     |> Result.andThen
@@ -256,7 +270,27 @@ parseTogether patterns declaration numApplied =
 
 parseTogetherFromAnnotations : List Pattern -> List TypeAnnotation -> Result OutputError ( List ( ParameterName, TypeName ), TypeName )
 parseTogetherFromAnnotations patterns ann =
-    List.map2 Tuple.pair (Debug.log "patterns" patterns) (Debug.log "ann" ann)
+    let
+        patternsWithPlaceholders =
+            patterns
+                ++ [ VarPattern "_first"
+                   , VarPattern "_second"
+                   , VarPattern "_third"
+                   , VarPattern "_fourth"
+                   , VarPattern "_fifth"
+                   , VarPattern "_sixth"
+                   , VarPattern "_seventh"
+                   , VarPattern "_eighth"
+                   , VarPattern "_ninth"
+                   ]
+
+        annParameters =
+            ann
+                |> List.reverse
+                |> List.drop 1
+                |> List.reverse
+    in
+    List.map2 Tuple.pair (Debug.log "patterns" patternsWithPlaceholders) (Debug.log "ann" annParameters)
         |> Result.Extra.combineMap parseTogetherSingle
         |> Result.map List.concat
         |> Result.andThen

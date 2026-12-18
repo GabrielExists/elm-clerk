@@ -35,7 +35,7 @@ type alias FrontendModel =
     , fileList : List FileName
     , sections : List Section
     , interactives : Interactives
-    , selections : IdDict FunctionName Selection
+    , selections : Selections
     , reloadRequests : IdDict FunctionName Int
     , interpreterFunctions : IdDict FunctionName Function
     , outputs : IdDict FunctionName Output
@@ -73,6 +73,10 @@ type alias DependencyName =
 
 type alias DependencyBundle =
     { name : DependencyName, project : Elm.Project.Project, docs : List Elm.Docs.Module }
+
+
+type alias Selections =
+    IdDict FunctionName (Result (List String) Selection)
 
 
 type alias Selection =
@@ -179,6 +183,7 @@ type RawInteractiveValue
 -}
 type OutputError
     = OutputError String
+    | OutputEmpty
 
 
 {-| The result of an interactive function
