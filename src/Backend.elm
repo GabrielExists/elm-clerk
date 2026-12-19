@@ -26,8 +26,6 @@ init =
     ( { message = "Hello!"
       , interactives = Interactives.empty
       , scroll = 0
-      , fileName = Nothing
-      , runOnHost = False
       }
     , Cmd.none
     )
@@ -55,17 +53,9 @@ updateFromFrontend _ clientId msg model =
                 (Startup2StoredToFrontend
                     { interactives = model.interactives
                     , scroll = model.scroll
-                    , fileName = model.fileName
-                    , runOnHost = model.runOnHost
                     }
                 )
             )
 
         NewScrollToBackend y ->
             pure { model | scroll = y }
-
-        NewRunOnHostToBackend runOnHost ->
-            pure { model | runOnHost = runOnHost }
-
-        FilenameToBackend fileName ->
-            pure { model | fileName = Just fileName }

@@ -54,8 +54,6 @@ type alias BackendModel =
     { message : String
     , interactives : Interactives
     , scroll : Float
-    , fileName : Maybe FileName
-    , runOnHost : Bool
     }
 
 
@@ -241,9 +239,7 @@ type ToBackend
     = NoOpToBackend
     | InteractivesToBackend Interactives
     | NewScrollToBackend Float
-    | NewRunOnHostToBackend Bool
     | Startup1RequestStored
-    | FilenameToBackend FileName
 
 
 type BackendMsg
@@ -252,7 +248,7 @@ type BackendMsg
 
 type ToFrontend
     = NoOpToFrontend
-    | Startup2StoredToFrontend { interactives : Interactives, scroll : Float, fileName : Maybe FileName, runOnHost : Bool }
+    | Startup2StoredToFrontend { interactives : Interactives, scroll : Float }
 
 
 type Section

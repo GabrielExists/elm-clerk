@@ -264,7 +264,7 @@ update msg model =
                 | currentFileName = Just fileName
                 , outputs = IdDict.clear model.outputs
               }
-            , Cmd.batch [ requestPage fileName, sendToBackend (FilenameToBackend fileName) ]
+            , requestPage fileName
             )
 
         Open2FetchedFile result ->
@@ -359,8 +359,8 @@ update msg model =
                             { model | error = "Requested new source when there was no source yet" } |> pure
 
         Open4AttemptCalculation ->
-            case ( ( model.sourceFile, model.sourceChecksum ), model.defaultViewersFile, model.depInferenceProject ) of
-                ( ( Just sourceFile, Just sourceChecksum ), Just defaultViewersFile, Just project ) ->
+            case ( ( model.sourceFile, model.sourceChecksum, model.currentFileName ), model.defaultViewersFile, model.depInferenceProject ) of
+                ( ( Just sourceFile, Just sourceChecksum, Just fileName ), Just defaultViewersFile, Just project ) ->
                     let
                         maybeSelections =
                             Selection.makeDeclarationSelections sourceFile defaultViewersFile project
@@ -378,7 +378,7 @@ update msg model =
                             }
 
                         ( hostContents, newFunctionListChecksum ) =
-                            getHostText sourceChecksum maybeSelections
+                            getHostText sourceChecksum fileName maybeSelections
                     in
                     if unpackChecksum newFunctionListChecksum == Host.functionListChecksum then
                         pure newModel
@@ -522,15 +522,15 @@ updateFromBackend msg model =
         NoOpToFrontend ->
             ( model, Cmd.none )
 
-        Startup2StoredToFrontend { interactives, scroll, fileName, runOnHost } ->
+        Startup2StoredToFrontend { interactives, scroll } ->
             ( { model
                 | interactives = interactives
-                , currentFileName = fileName
+                , currentFileName = Host.fileName |> Maybe.map FileName
               }
             , Cmd.batch
                 [ Task.perform (\_ -> NoOp) (Browser.Dom.setViewport 0 scroll)
-                , case fileName of
-                    Just (FileName currentFileName) ->
+                , case Host.fileName of
+                    Just currentFileName ->
                         Http.get
                             { url = "/_x/read/pages/" ++ currentFileName
                             , expect = Http.expectString Startup3FetchedFile

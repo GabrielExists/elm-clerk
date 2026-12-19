@@ -13,13 +13,13 @@ import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction
 import Parser exposing (DeadEnd)
 import Result.MyExtra
 import Selection
-import ToString exposing (unpackChecksum)
+import ToString exposing (unpackChecksum, unpackFileName)
 import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import Utilities exposing (makeChecksum)
 
 
-getHostText : Checksum -> List ( FunctionName, Result (List String) Selection ) -> ( String, Checksum )
-getHostText sourceChecksum maybeSelections =
+getHostText : Checksum -> FileName -> List ( FunctionName, Result (List String) Selection ) -> ( String, Checksum )
+getHostText sourceChecksum fileName maybeSelections =
     let
         ( errors, selections ) =
             maybeSelections
@@ -65,6 +65,7 @@ getHostText sourceChecksum maybeSelections =
                 |> List.append
                     [ Elm.declaration "sourceChecksum" (Elm.string (unpackChecksum sourceChecksum))
                     , Elm.declaration "functionListChecksum" (Elm.string functionListChecksum)
+                    , Elm.declaration "fileName" (fileName |> unpackFileName |> Elm.string |> Just |> Elm.maybe)
                     ]
                 |> Elm.group
                 |> (\fileList -> Elm.file [ "Host" ] [ fileList ])
