@@ -23,6 +23,7 @@ import Elm.Version
 import FastDict as Dict exposing (Dict)
 import GetHostText exposing (dependencyNameToString, getHostText, maybeProject)
 import Hash
+import Host
 import Html
 import Html.Attributes
 import Http
@@ -43,10 +44,11 @@ import SectionsHost exposing (generateOutputHost)
 import SectionsInterpreter exposing (makeInputCommentSection)
 import Selection
 import Task exposing (Task)
-import ToString exposing (errorToString, httpErrorToString, unpackFunctionName)
+import ToString exposing (errorToString, httpErrorToString, unpackChecksum, unpackFunctionName)
 import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, Selections, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import UI.Source as Source
 import Url
+import Utilities exposing (checksumEqual, makeChecksum)
 import Value
 
 
@@ -132,6 +134,7 @@ update msg model =
                                 { model
                                     | sourceFile = sourceFile |> Just
                                     , sections = simpleSectionsFromClerkFile sourceFile
+                                    , sourceChecksum = source |> FullCode |> makeChecksum |> Just
                                 }
                                 |> add
                                     (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
@@ -245,7 +248,7 @@ update msg model =
                                 { model
                                     | defaultViewersFile = defaultViewersFile |> Just
                                 }
-                                |> add (notifyIn Startup7CreateSelections 20)
+                                |> add (notifyIn Open3CreateSelections 20)
 
                         Err deadEnds ->
                             deadEnds
@@ -254,62 +257,7 @@ update msg model =
                                 |> handleTextError model
 
                 Err error ->
-                    handleHtmlError model error "Open4FetchedFile"
-
-        Startup7CreateSelections ->
-            case ( model.sourceFile, model.defaultViewersFile ) of
-                ( Just sourceFile, Just defaultViewersFile ) ->
-                    let
-                        extractDirectDeps : Project -> List String
-                        extractDirectDeps project =
-                            case project of
-                                Application applicationInfo ->
-                                    applicationInfo.depsDirect
-                                        |> List.map Tuple.first
-                                        |> List.map Elm.Package.toString
-
-                                Package packageInfo ->
-                                    packageInfo.deps
-                                        |> List.map Tuple.first
-                                        |> List.map Elm.Package.toString
-
-                        dependencies : List Elm.TypeInference.Dependency
-                        dependencies =
-                            model.dependencies
-                                |> List.map
-                                    (\bundle ->
-                                        { name = bundle.name |> Tuple.first |> Elm.Package.toString
-                                        , dependencies = extractDirectDeps bundle.project
-                                        , modules = bundle.docs
-                                        }
-                                    )
-
-                        projectResult : Result Error Elm.TypeInference.Project
-                        projectResult =
-                            maybeProject [ sourceFile, defaultViewersFile ] dependencies
-                    in
-                    case projectResult of
-                        Ok project ->
-                            let
-                                pair =
-                                    pure
-                                        { model
-                                            | depInferenceProject = Just project
-                                        }
-                            in
-                            case model.currentFileName of
-                                Just fileName ->
-                                    pair
-                                        |> add (notifyIn (Open1FileName fileName) 10)
-
-                                Nothing ->
-                                    pair
-
-                        Err error ->
-                            handleError model error
-
-                ( _, _ ) ->
-                    { model | error = "Requested new source when there was no source yet" } |> pure
+                    handleHtmlError model error "Startup6FetchedDefaults"
 
         Open1FileName fileName ->
             ( { model
@@ -331,11 +279,10 @@ update msg model =
                             Ok sourceFile ->
                                 ( { model
                                     | sourceFile = sourceFile |> Just
-                                    , sections = simpleSectionsFromClerkFile sourceFile
                                     , sourceChecksum = Just checksum
                                   }
                                 , Cmd.batch
-                                    [ notifyIn Open3AttemptCalculation 200
+                                    [ notifyIn Open3CreateSelections 20
                                     ]
                                 )
 
@@ -349,46 +296,107 @@ update msg model =
                         pure model
 
                 Err error ->
-                    handleHtmlError model error "Open4FetchedFile"
+                    handleHtmlError model error "Open2FetchedFile"
 
-        Open3AttemptCalculation ->
-            case model.depInferenceProject of
+        Open3CreateSelections ->
+            case model.defaultViewersFile of
                 Nothing ->
-                    ( model, notifyIn Open3AttemptCalculation 500 )
+                    ( model, notifyIn Open3CreateSelections 500 )
 
-                Just project ->
-                    case ( model.sourceFile, model.defaultViewersFile ) of
-                        ( Just sourceFile, Just defaultViewersFile ) ->
+                Just defaultViewersFile ->
+                    case model.sourceFile of
+                        Just sourceFile ->
                             let
-                                maybeSelections =
-                                    Selection.makeDeclarationSelections sourceFile defaultViewersFile project
+                                extractDirectDeps : Project -> List String
+                                extractDirectDeps project =
+                                    case project of
+                                        Application applicationInfo ->
+                                            applicationInfo.depsDirect
+                                                |> List.map Tuple.first
+                                                |> List.map Elm.Package.toString
 
-                                selections : Selections
-                                selections =
-                                    IdDict.fromList unpackFunctionName maybeSelections
+                                        Package packageInfo ->
+                                            packageInfo.deps
+                                                |> List.map Tuple.first
+                                                |> List.map Elm.Package.toString
 
-                                newModel : Model
-                                newModel =
-                                    { model
-                                        | selections = selections
-                                        , outputs = SectionsHost.generateOutputsHost selections model.interactives
-                                        , sections = SectionsHost.evaluateSectionsHost selections sourceFile defaultViewersFile project
-                                    }
+                                dependencies : List Elm.TypeInference.Dependency
+                                dependencies =
+                                    model.dependencies
+                                        |> List.map
+                                            (\bundle ->
+                                                { name = bundle.name |> Tuple.first |> Elm.Package.toString
+                                                , dependencies = extractDirectDeps bundle.project
+                                                , modules = bundle.docs
+                                                }
+                                            )
+
+                                projectResult : Result Error Elm.TypeInference.Project
+                                projectResult =
+                                    maybeProject [ sourceFile, defaultViewersFile ] dependencies
                             in
-                            --pure newModel
-                            ( newModel
-                            , Http.post
-                                { url = "/_x/write/src/Host.elm"
-                                , body = Http.stringBody "application/text" (getHostText maybeSelections)
-                                , expect = Http.expectWhatever Open4WroteHost
-                                }
-                            )
+                            case projectResult of
+                                Ok project ->
+                                    let
+                                        pair =
+                                            pure
+                                                { model
+                                                    | depInferenceProject = Just project
+                                                }
+                                    in
+                                    case model.currentFileName of
+                                        Just _ ->
+                                            pair
+                                                |> add (notifyIn Open4AttemptCalculation 10)
 
-                        --( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
+                                        Nothing ->
+                                            pair
+
+                                Err error ->
+                                    handleError model error
+
                         _ ->
-                            handleTextError model "Missing source or default viewers file at calculation. They should always be filled at this point."
+                            { model | error = "Requested new source when there was no source yet" } |> pure
 
-        Open4WroteHost _ ->
+        Open4AttemptCalculation ->
+            case ( ( model.sourceFile, model.sourceChecksum ), model.defaultViewersFile, model.depInferenceProject ) of
+                ( ( Just sourceFile, Just sourceChecksum ), Just defaultViewersFile, Just project ) ->
+                    let
+                        maybeSelections =
+                            Selection.makeDeclarationSelections sourceFile defaultViewersFile project
+
+                        selections : Selections
+                        selections =
+                            IdDict.fromList unpackFunctionName maybeSelections
+
+                        newModel : Model
+                        newModel =
+                            { model
+                                | selections = selections
+                                , outputs = SectionsHost.generateOutputsHost selections model.interactives
+                                , sections = SectionsHost.evaluateSectionsHost selections sourceFile defaultViewersFile project
+                            }
+
+                        ( hostContents, newFunctionListChecksum ) =
+                            getHostText sourceChecksum maybeSelections
+                    in
+                    if unpackChecksum newFunctionListChecksum == Host.functionListChecksum then
+                        pure newModel
+
+                    else
+                        ( newModel
+                        , Http.post
+                            { url = "/_x/write/src/Host.elm"
+                            , body = Http.stringBody "application/text" hostContents
+                            , expect = Http.expectWhatever Open5WroteHost
+                            }
+                        )
+
+                --( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
+                _ ->
+                    handleTextError model "Missing source or default viewers file or source checksum or inference project at calculation. They should always be filled at this point."
+
+        Open5WroteHost _ ->
             pure model
 
         GotList result ->
@@ -532,21 +540,6 @@ updateFromBackend msg model =
                         Cmd.none
                 ]
             )
-
-
-makeChecksum : FullCode -> Checksum
-makeChecksum (FullCode source) =
-    source |> Hash.fromString |> Hash.toString |> Checksum
-
-
-checksumEqual : Maybe Checksum -> Maybe Checksum -> Bool
-checksumEqual first second =
-    case ( first, second ) of
-        ( Just (Checksum firstText), Just (Checksum secondText) ) ->
-            firstText == secondText
-
-        _ ->
-            False
 
 
 httpTaskGet :

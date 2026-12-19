@@ -10,7 +10,7 @@ import Eval.Types
 import Http
 import InterpreterTypes exposing (Error(..), EvalErrorData, PartiallyAppliedFunction(..), Value(..))
 import Parser exposing (DeadEnd)
-import Types exposing (FunctionName(..), ParameterName(..))
+import Types exposing (Checksum(..), FunctionName(..), ParameterName(..))
 import Value
 
 
@@ -496,4 +496,9 @@ unpackParameterName (ParameterName text) =
 
 unpackFunctionName : FunctionName -> String
 unpackFunctionName (FunctionName text) =
+    text
+
+
+unpackChecksum : Checksum -> String
+unpackChecksum (Checksum text) =
     text

@@ -19,7 +19,7 @@ xValue =
 
 yValue : Int
 yValue =
-    7
+    4
 
 
 add : Int -> (Int -> Int)

@@ -224,11 +224,11 @@ type FrontendMsg
     | Startup4FetchedElmJson (Result Http.Error Elm.Project.Project)
     | Startup5FetchedDependency (Result Http.Error DependencyBundle)
     | Startup6FetchedDefaults (Result Http.Error String)
-    | Startup7CreateSelections
     | Open1FileName FileName
     | Open2FetchedFile (Result Http.Error String)
-    | Open3AttemptCalculation
-    | Open4WroteHost (Result Http.Error ())
+    | Open3CreateSelections
+    | Open4AttemptCalculation
+    | Open5WroteHost (Result Http.Error ())
     | InteractiveUpdated ( FunctionName, ParameterName ) RawInteractiveValue
     | ReloadFunction FunctionName Int
     | PollScroll
