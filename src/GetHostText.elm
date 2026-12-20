@@ -5,12 +5,14 @@ import Dict as SlowDict
 import Elm
 import Elm.Package
 import Elm.Parser
+import Elm.Project exposing (Deps)
 import Elm.Syntax.File exposing (File)
 import Elm.TypeInference
-import Elm.Version
+import Elm.Version exposing (Version)
 import Hash
 import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction(..), Value(..))
 import Parser exposing (DeadEnd)
+import ParserFast
 import Result.MyExtra
 import Selection
 import ToString exposing (unpackChecksum, unpackFileName)
@@ -89,17 +91,22 @@ dependencyNameToString ( name, version ) =
     Elm.Package.toString name ++ Elm.Version.toString version
 
 
-maybeProject : List ClerkFile -> List Elm.TypeInference.Dependency -> Result Error Elm.TypeInference.Project
-maybeProject sources dependencies =
+maybeProject : List ClerkFile -> List File -> List Elm.TypeInference.Dependency -> Deps Version -> Result Error Elm.TypeInference.Project
+maybeProject preparsedClerkFiles projectSourceFiles dependencies directDependencies =
     let
-        files =
-            List.map fileFromClerkFile sources
+        preparsedFiles : List File
+        preparsedFiles =
+            List.map fileFromClerkFile preparsedClerkFiles
+
+        directDependencyNames : List String
+        directDependencyNames =
+            directDependencies |> List.map Tuple.first |> List.map Elm.Package.toString
     in
     Elm.TypeInference.init
-        { directDependencies = [ "elm/core", "elm/html" ]
+        { directDependencies = directDependencyNames
         , allDependencies = dependencies
         , sourcesToResolveAmbiguity = SlowDict.empty
         , projectPackageName = Nothing
-        , projectFiles = files
+        , projectFiles = preparsedFiles ++ projectSourceFiles
         }
         |> Result.mapError InferenceProjectError

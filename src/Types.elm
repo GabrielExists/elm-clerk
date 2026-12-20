@@ -10,6 +10,7 @@ import Elm.Docs
 import Elm.Package
 import Elm.Project
 import Elm.Syntax.Declaration exposing (Declaration)
+import Elm.Syntax.File exposing (File)
 import Elm.Syntax.Import exposing (Import)
 import Elm.Syntax.Module exposing (Module)
 import Elm.Syntax.Node exposing (Node)
@@ -42,7 +43,11 @@ type alias FrontendModel =
     , depMainProject : Maybe Elm.Project.ApplicationInfo
     , dependencies : List DependencyBundle
     , depTotalDependencies : Int
+    , depProjectSources : List File
+    , depTotalProjectSources : Int
     , depInferenceProject : Maybe Elm.TypeInference.Project
+    , depDisambiguatingFiles : List File
+    , depTotalDisambiguating : Int
     }
 
 
@@ -221,12 +226,14 @@ type FrontendMsg
     | Startup3FetchedFile (Result Http.Error String)
     | Startup4FetchedElmJson (Result Http.Error Elm.Project.Project)
     | Startup5FetchedDependency (Result Http.Error DependencyBundle)
+    | Startup5FetchedProjectSource FileName (Result Http.Error File)
     | Startup6FetchedDefaults (Result Http.Error String)
     | Open1FileName FileName
     | Open2FetchedFile (Result Http.Error String)
     | Open3CreateSelections
-    | Open4AttemptCalculation
-    | Open5WroteHost (Result Http.Error ())
+    | Open4FetchedDisambiguatingFile FileName (Result Http.Error File)
+    | Open5AttemptCalculation
+    | Open6WroteHost (Result Http.Error ())
     | InteractiveUpdated ( FunctionName, ParameterName ) RawInteractiveValue
     | ReloadFunction FunctionName Int
     | PollScroll
