@@ -15,6 +15,7 @@ import Elm.Syntax.Pattern exposing (Pattern)
 import Elm.Syntax.TypeAnnotation exposing (TypeAnnotation)
 import Elm.TypeInference
 import Elm.TypeInference.InferError
+import Elm.TypeInference.ProjectError exposing (ProjectError)
 import Elm.TypeInference.Type
 import Elm.Version
 import IdDict
@@ -27,17 +28,33 @@ import Types exposing (BackendMsg(..), ClerkFile, Code(..), Constant, Dependency
 import Utilities exposing (extractNameFromDeclarationNode)
 
 
-makeDeclarationSelections : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> List ( FunctionName, Result (List String) Selection )
-makeDeclarationSelections sourceFile defaultViewersFile project =
-    case ( makeViewers sourceFile project, makeViewers defaultViewersFile project ) of
+makeDeclarationSelections : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Result Error (List ( FunctionName, Result (List String) Selection ))
+makeDeclarationSelections sourceFile defaultViewersFile rawProject =
+    case ( makeViewers sourceFile rawProject, makeViewers defaultViewersFile rawProject ) of
         ( Ok ( userFileName, userDeclarations, userViewers ), Ok ( _, _, defaultViewers ) ) ->
-            userDeclarations
-                |> List.reverse
-                |> List.filterMap (makeDeclarationSelection project (IdDict.overwrite defaultViewers userViewers) userFileName)
-                |> List.reverse
+            let
+                newProject : Result ProjectError Elm.TypeInference.Project
+                newProject =
+                    rawProject
+                        |> Elm.TypeInference.addFile (fileFromClerkFile sourceFile)
+                        |> Result.andThen (Elm.TypeInference.addFile (fileFromClerkFile defaultViewersFile))
+            in
+            case newProject of
+                Ok project ->
+                    userDeclarations
+                        |> List.reverse
+                        |> List.filterMap (makeDeclarationSelection project (IdDict.overwrite defaultViewers userViewers) userFileName)
+                        |> List.reverse
+                        |> Ok
 
-        _ ->
-            []
+                Err error ->
+                    Err (InferenceProjectError error)
+
+        ( Err leftError, _ ) ->
+            Err leftError
+
+        ( _, Err rightError ) ->
+            Err rightError
 
 
 makeAllViewersAndName : ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> Result Error ( IdDict TypeName Elm.Expression, List String )
@@ -219,7 +236,7 @@ makeViewers sourceFile project =
                 Ok dict ->
                     if String.startsWith "viewer" name then
                         case
-                            Elm.TypeInference.getType maybeFileName range project |> Tuple.first
+                            Elm.TypeInference.getType maybeFileName (Debug.log "folded range" range) (Debug.log "folded project" project) |> Tuple.first
                         of
                             Ok inferredType ->
                                 case
@@ -257,7 +274,9 @@ makeViewers sourceFile project =
 
         result : Result Error (IdDict TypeName Elm.Expression)
         result =
-            declarations
+            Debug.log
+                "declarations"
+                declarations
                 |> List.map Node.value
                 |> List.filterMap extractNameFromDeclarationNode
                 |> List.foldr

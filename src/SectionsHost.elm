@@ -101,19 +101,10 @@ generateOutputHost interactives (FunctionName functionName) selectionResult =
 evaluateSectionsHost : Selections -> ClerkFile -> ClerkFile -> Elm.TypeInference.Project -> List Section
 evaluateSectionsHost selections sourceFile defaultViewersFile project =
     let
-        viewersResult : Result Error ( IdDict TypeName Elm.Expression, List String )
-        viewersResult =
-            Selection.makeAllViewersAndName sourceFile defaultViewersFile project
-
         evaluatedSections =
-            case viewersResult of
-                Ok ( viewers, userFileName ) ->
-                    sourceFile
-                        |> .sections
-                        |> List.map (evaluateSectionHost selections)
-
-                Err error ->
-                    [ ErrorSection [ ToString.errorToString error |> OutputError ] ]
+            sourceFile
+                |> .sections
+                |> List.map (evaluateSectionHost selections)
     in
     evaluatedSections
 

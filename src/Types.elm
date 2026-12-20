@@ -32,7 +32,7 @@ type alias FrontendModel =
     , sourceFile : Maybe ClerkFile
     , sourceChecksum : Maybe Checksum
     , defaultViewersFile : Maybe ClerkFile
-    , error : String
+    , errors : List String
     , fileList : List FileName
     , sections : List Section
     , interactives : Interactives
@@ -229,10 +229,10 @@ type FrontendMsg
     | Startup5FetchedProjectSource FileName (Result Http.Error File)
     | Startup6FetchedDefaults (Result Http.Error String)
     | Open1FileName FileName
-    | Open2FetchedFile (Result Http.Error String)
-    | Open3CreateSelections
+    | Open2FetchedFile FileName (Result Http.Error String)
+    | Open3CreateProject
     | Open4FetchedDisambiguatingFile FileName (Result Http.Error File)
-    | Open5AttemptCalculation
+    | Open5CreateSelections
     | Open6WroteHost (Result Http.Error ())
     | InteractiveUpdated ( FunctionName, ParameterName ) RawInteractiveValue
     | ReloadFunction FunctionName Int

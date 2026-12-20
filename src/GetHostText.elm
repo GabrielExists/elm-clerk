@@ -91,22 +91,18 @@ dependencyNameToString ( name, version ) =
     Elm.Package.toString name ++ Elm.Version.toString version
 
 
-maybeProject : List ClerkFile -> List File -> List Elm.TypeInference.Dependency -> Deps Version -> Result Error Elm.TypeInference.Project
-maybeProject preparsedClerkFiles projectSourceFiles dependencies directDependencies =
+maybeProject : List File -> List Elm.TypeInference.Dependency -> Deps Version -> Result Error Elm.TypeInference.Project
+maybeProject projectSourceFiles dependencies directDependencies =
     let
-        preparsedFiles : List File
-        preparsedFiles =
-            List.map fileFromClerkFile preparsedClerkFiles
-
         directDependencyNames : List String
         directDependencyNames =
             directDependencies |> List.map Tuple.first |> List.map Elm.Package.toString
     in
     Elm.TypeInference.init
-        { directDependencies = directDependencyNames
+        { directDependencies = [ "elm/core", "elm/html", "elmcraft/core-extra" ]
         , allDependencies = dependencies
         , sourcesToResolveAmbiguity = SlowDict.empty
         , projectPackageName = Nothing
-        , projectFiles = preparsedFiles ++ projectSourceFiles
+        , projectFiles = projectSourceFiles
         }
         |> Result.mapError InferenceProjectError

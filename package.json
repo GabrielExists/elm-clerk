@@ -1,0 +1,5 @@
+{
+	"devDependencies": {
+		"@lydell/elm-json": "0.2.13-1"
+	}
+}

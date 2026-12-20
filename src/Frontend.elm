@@ -6,7 +6,7 @@ import Browser.Dom
 import Browser.Navigation as Nav
 import Chart as C
 import Chart.Attributes as CA
-import ClerkFile exposing (parseFile)
+import ClerkFile exposing (fileFromClerkFile, parseFile)
 import Cmd.Extra exposing (add, pure, with)
 import Common exposing (notifyIn)
 import Dict as SlowDict
@@ -83,7 +83,7 @@ init _ key =
       , sourceFile = Nothing
       , sourceChecksum = Nothing
       , defaultViewersFile = Nothing
-      , error = ""
+      , errors = []
       , fileList = []
       , sections = []
       , interactives = Interactives.empty
@@ -151,10 +151,14 @@ update msg model =
                             deadEnds
                                 |> ToString.deadEndsToStrings
                                 |> String.join "\n"
-                                |> handleTextError model
+                                |> handleTextError model "Startup3FetchedFile"
+                                |> add
+                                    (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
 
                 Err error ->
-                    handleHtmlError model error "Open4FetchedFile"
+                    handleHtmlError model "Startup3FetchedFile" error
+                        |> add
+                            (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
 
         Startup4FetchedElmJson result ->
             case result of
@@ -218,14 +222,10 @@ update msg model =
                             )
 
                         Elm.Project.Package _ ->
-                            ( { model
-                                | error = "Found an elm.json that was a package, expected this project to be an application"
-                              }
-                            , Cmd.none
-                            )
+                            handleTextError model "Startup4FetchedElmJson" "Found an elm.json that was a package, expected this project to be an application"
 
                 Err error ->
-                    handleHtmlError model error "Open8FetchedElmJson"
+                    handleHtmlError model "Startup4FetchedElmJson" error
 
         Startup5FetchedDependency result ->
             case result of
@@ -258,10 +258,12 @@ update msg model =
 
                 Err error ->
                     { model
-                        | error =
-                            "Failed reading dependencies: "
+                        | errors =
+                            ("Startup5FetchedDependency: Failed reading dependencies: "
                                 ++ httpErrorToString error
                                 ++ "\nHave you run prepare.py to put your dependencies in the elm-stuff folder?"
+                            )
+                                :: model.errors
                     }
                         |> pure
 
@@ -296,12 +298,14 @@ update msg model =
 
                 Err error ->
                     { model
-                        | error =
-                            "Failed reading project source when reading "
+                        | errors =
+                            ("Startup5FetchedProjectSource: Failed reading project source when reading "
                                 ++ unpackFileName fileName
                                 ++ ": "
                                 ++ httpErrorToString error
                                 ++ "\nCheck the paths at the bottom of Frontend.elm"
+                            )
+                                :: model.errors
                     }
                         |> pure
 
@@ -314,26 +318,24 @@ update msg model =
                                 { model
                                     | defaultViewersFile = defaultViewersFile |> Just
                                 }
-                                |> add (notifyIn Open3CreateSelections 20)
+                                |> add (notifyIn Open3CreateProject 20)
 
                         Err deadEnds ->
                             deadEnds
                                 |> ToString.deadEndsToStrings
-                                |> String.join "\n"
-                                |> handleTextError model
+                                |> handleTextErrors model "Startup6FetchedDefaults"
 
                 Err error ->
-                    handleHtmlError model error "Startup6FetchedDefaults"
+                    handleHtmlError model "Startup6FetchedDefaults" error
 
         Open1FileName fileName ->
             ( { model
-                | currentFileName = Just fileName
-                , outputs = IdDict.clear model.outputs
+                | outputs = IdDict.clear model.outputs
               }
             , requestPage fileName
             )
 
-        Open2FetchedFile result ->
+        Open2FetchedFile fileName result ->
             case result of
                 Ok source ->
                     let
@@ -343,31 +345,44 @@ update msg model =
                     if checksum |> Just |> checksumEqual model.sourceChecksum |> not then
                         case parseFile (FullCode source) of
                             Ok sourceFile ->
-                                ( { model
-                                    | sourceFile = sourceFile |> Just
-                                    , sourceChecksum = Just checksum
-                                  }
-                                , Cmd.batch
-                                    [ notifyIn Open3CreateSelections 20
-                                    ]
-                                )
+                                if model.currentFileName /= Just fileName then
+                                    ( { model
+                                        | currentFileName = Just fileName
+                                        , sourceFile = Just sourceFile
+                                        , sourceChecksum = Just checksum
+                                        , sections = simpleSectionsFromClerkFile sourceFile
+                                      }
+                                    , Cmd.batch
+                                        [ notifyIn Open3CreateProject 20
+                                        ]
+                                    )
+
+                                else
+                                    ( { model
+                                        | currentFileName = Just fileName
+                                        , sourceFile = sourceFile |> Just
+                                        , sourceChecksum = Just checksum
+                                      }
+                                    , Cmd.batch
+                                        [ notifyIn Open3CreateProject 20
+                                        ]
+                                    )
 
                             Err deadEnds ->
                                 deadEnds
                                     |> ToString.deadEndsToStrings
-                                    |> String.join "\n"
-                                    |> handleTextError model
+                                    |> handleTextErrors model "Open2FetchedFile"
 
                     else
                         pure model
 
                 Err error ->
-                    handleHtmlError model error "Open2FetchedFile"
+                    handleHtmlError model "Open2FetchedFile" error
 
-        Open3CreateSelections ->
+        Open3CreateProject ->
             case model.defaultViewersFile of
                 Nothing ->
-                    ( model, notifyIn Open3CreateSelections 500 )
+                    ( model, notifyIn Open3CreateProject 500 )
 
                 Just defaultViewersFile ->
                     case ( model.sourceFile, model.depMainProject ) of
@@ -399,7 +414,7 @@ update msg model =
 
                                 projectResult : Result Error Elm.TypeInference.Project
                                 projectResult =
-                                    maybeProject [ sourceFile, defaultViewersFile ] model.depProjectSources dependencies mainProjectJson.depsDirect
+                                    maybeProject model.depProjectSources dependencies mainProjectJson.depsDirect
                             in
                             case projectResult of
                                 Ok project ->
@@ -413,7 +428,7 @@ update msg model =
                                     case model.currentFileName of
                                         Just _ ->
                                             pair
-                                                |> add (notifyIn Open5AttemptCalculation 10)
+                                                |> add (notifyIn Open5CreateSelections 10)
 
                                         Nothing ->
                                             pair
@@ -425,61 +440,60 @@ update msg model =
                                 --
                                 -- Full error: Open3: Need package sources { chain-partners/elm-bignum = [src/Integer.elm], danhandrea/elm-time-extra = [src/Day.elm, src/Hour.elm, src/Millis.elm, src/Minute.elm, src/Second.elm, src/Year.elm], dillonkearns/elm-markdown = [src/Markdown/HtmlRenderer.elm], elm/url = [src/Url/Parser/Internal.elm], mdgriffith/elm-codegen = [src/Internal/Arg.elm, src/Internal/Branch.elm, src/Internal/Compiler.elm], mdgriffith/elm-ui = [src/Element.elm, src/Internal/Model.elm], miniBill/elm-fast-dict = [src/Internal.elm], stil4m/elm-syntax = [src/Elm/Internal/RawFile.elm], terezka/elm-charts = [src/Chart.elm, src/Internal/Coordinates.elm, src/Internal/Events.elm, src/Internal/Helpers.elm, src/Internal/Item.elm, src/Internal/Many.elm, src/Internal/Property.elm, src/Internal/Svg.elm], the-sett/elm-pretty-printer = [src/Internals.elm], the-sett/elm-syntax-dsl = [src/Elm/Comments.elm] }
                                 --
-                                Err ((InferenceProjectError (NeedPackageSources requestedFiles)) as error) ->
-                                    let
-                                        packageToVersion : Dict String String
-                                        packageToVersion =
-                                            (mainProjectJson.depsDirect ++ mainProjectJson.depsIndirect)
-                                                |> List.map (\( first, second ) -> ( Elm.Package.toString first, Elm.Version.toString second ))
-                                                |> Dict.fromList
-
-                                        ( disambiguatingErrors, disambiguatingCmds ) =
-                                            requestedFiles
-                                                |> SlowDict.toList
-                                                |> List.concatMap (\( packageName, fileNames ) -> List.map (Tuple.pair packageName) fileNames)
-                                                |> List.map
-                                                    (\( packageName, fileName ) ->
-                                                        Dict.get packageName packageToVersion
-                                                            |> Result.fromMaybe ("Couldn't find version for " ++ packageName ++ " in dependencies.")
-                                                            |> Result.map
-                                                                (\version ->
-                                                                    "elm-stuff/libraries/"
-                                                                        ++ packageName
-                                                                        ++ "/"
-                                                                        ++ version
-                                                                        ++ "/"
-                                                                        ++ fileName
-                                                                )
-                                                            |> Result.map (taskRequestFileToFile Open4FetchedDisambiguatingFile)
-                                                    )
-                                                |> Result.MyExtra.collectBoth
-
-                                        newModel : Model
-                                        newModel =
-                                            { model
-                                                | dependencies = []
-                                                , depTotalDisambiguating = model.depTotalDisambiguating + List.length disambiguatingCmds
-                                            }
-                                    in
-                                    if List.isEmpty disambiguatingErrors then
-                                        ( newModel, disambiguatingCmds |> Cmd.batch )
-
-                                    else
-                                        ( { newModel
-                                            | error = String.join "\n" disambiguatingErrors
-                                          }
-                                        , disambiguatingCmds |> Cmd.batch
-                                        )
-
+                                --Err (InferenceProjectError (NeedPackageSources requestedFiles)) ->
+                                --    let
+                                --        packageToVersion : Dict String String
+                                --        packageToVersion =
+                                --            (mainProjectJson.depsDirect ++ mainProjectJson.depsIndirect)
+                                --                |> List.map (\( first, second ) -> ( Elm.Package.toString first, Elm.Version.toString second ))
+                                --                |> Dict.fromList
+                                --
+                                --        ( disambiguatingErrors, disambiguatingCmds ) =
+                                --            requestedFiles
+                                --                |> SlowDict.toList
+                                --                |> List.concatMap (\( packageName, fileNames ) -> List.map (Tuple.pair packageName) fileNames)
+                                --                |> List.map
+                                --                    (\( packageName, fileName ) ->
+                                --                        Dict.get packageName packageToVersion
+                                --                            |> Result.fromMaybe ("Couldn't find version for " ++ packageName ++ " in dependencies.")
+                                --                            |> Result.map
+                                --                                (\version ->
+                                --                                    "elm-stuff/libraries/"
+                                --                                        ++ packageName
+                                --                                        ++ "/"
+                                --                                        ++ version
+                                --                                        ++ "/"
+                                --                                        ++ fileName
+                                --                                )
+                                --                            |> Result.map (taskRequestFileToFile Open4FetchedDisambiguatingFile)
+                                --                    )
+                                --                |> Result.MyExtra.collectBoth
+                                --
+                                --        newModel : Model
+                                --        newModel =
+                                --            { model
+                                --                | dependencies = []
+                                --                , depTotalDisambiguating = model.depTotalDisambiguating + List.length disambiguatingCmds
+                                --            }
+                                --    in
+                                --    if List.isEmpty disambiguatingErrors then
+                                --        ( newModel, disambiguatingCmds |> Cmd.batch )
+                                --
+                                --    else
+                                --        ( { newModel
+                                --            | errors = List.map (\error -> "Open3CreateSelections: " ++ error) disambiguatingErrors ++ newModel.errors
+                                --          }
+                                --        , disambiguatingCmds |> Cmd.batch
+                                --        )
                                 Err error ->
                                     ( { model
-                                        | error = "Open3: " ++ errorToString error
+                                        | errors = ("Open3CreateSelections: " ++ errorToString error) :: model.errors
                                       }
                                     , Cmd.none
                                     )
 
                         _ ->
-                            { model | error = "Requested new source when there was no source yet" } |> pure
+                            { model | errors = "Open3CreateSelections: Tried to make selections when there was no source yet" :: model.errors } |> pure
 
         Open4FetchedDisambiguatingFile fileName result ->
             case result of
@@ -496,59 +510,75 @@ update msg model =
                     if List.length newModel.depDisambiguatingFiles == newModel.depTotalDisambiguating then
                         pure newModel
                             |> add
-                                (notifyIn Open3CreateSelections 20)
+                                (notifyIn Open3CreateProject 20)
 
                     else
                         pure newModel
 
                 Err error ->
                     { model
-                        | error =
-                            "Failed reading project source when reading "
+                        | errors =
+                            ("Open4FetchedDisambiguatingFile: Failed reading project source when reading "
                                 ++ unpackFileName fileName
                                 ++ ": "
                                 ++ httpErrorToString error
                                 ++ "We couldn't read one of the sources typeinference requested"
+                            )
+                                :: model.errors
                     }
                         |> pure
 
-        Open5AttemptCalculation ->
+        Open5CreateSelections ->
             case ( ( model.sourceFile, model.sourceChecksum, model.currentFileName ), model.defaultViewersFile, model.depInferenceProject ) of
-                ( ( Just sourceFile, Just sourceChecksum, Just fileName ), Just defaultViewersFile, Just project ) ->
+                ( ( Just sourceFile, Just sourceChecksum, Just fileName ), Just defaultViewersFile, Just rawProject ) ->
                     let
-                        maybeSelections =
-                            Selection.makeDeclarationSelections sourceFile defaultViewersFile project
-
-                        selections : Selections
-                        selections =
-                            IdDict.fromList unpackFunctionName maybeSelections
-
-                        newModel : Model
-                        newModel =
-                            { model
-                                | selections = selections
-                                , outputs = SectionsHost.generateOutputsHost selections model.interactives
-                                , sections = SectionsHost.evaluateSectionsHost selections sourceFile defaultViewersFile project
-                            }
-
-                        ( hostContents, newFunctionListChecksum ) =
-                            getHostText sourceChecksum fileName maybeSelections
+                        newProject : Result ProjectError Elm.TypeInference.Project
+                        newProject =
+                            rawProject
+                                |> Elm.TypeInference.addFile (fileFromClerkFile sourceFile)
+                                |> Result.andThen (Elm.TypeInference.addFile (fileFromClerkFile defaultViewersFile))
                     in
-                    if unpackChecksum newFunctionListChecksum == Host.functionListChecksum then
-                        pure newModel
+                    case newProject of
+                        Err error ->
+                            handleError model "Open5CreateSelections" (InferenceProjectError error)
 
-                    else
-                        ( newModel
-                        , Http.post
-                            { url = "/_x/write/src/Host.elm"
-                            , body = Http.stringBody "application/text" hostContents
-                            , expect = Http.expectWhatever Open6WroteHost
-                            }
-                        )
+                        Ok project ->
+                            case Selection.makeDeclarationSelections sourceFile defaultViewersFile project of
+                                Err error ->
+                                    handleError model "Open5CreateSelections" error
+
+                                Ok maybeSelections ->
+                                    let
+                                        selections : Selections
+                                        selections =
+                                            IdDict.fromList unpackFunctionName maybeSelections
+
+                                        newModel : Model
+                                        newModel =
+                                            { model
+                                                | selections = selections
+                                                , outputs = SectionsHost.generateOutputsHost selections model.interactives
+                                                , sections = SectionsHost.evaluateSectionsHost selections sourceFile defaultViewersFile project
+                                            }
+
+                                        ( hostContents, newFunctionListChecksum ) =
+                                            getHostText sourceChecksum fileName maybeSelections
+                                    in
+                                    if unpackChecksum newFunctionListChecksum == Host.functionListChecksum then
+                                        pure newModel
+
+                                    else
+                                        ( newModel
+                                        , Http.post
+                                            { url = "/_x/write/src/Host.elm"
+                                            , body = Http.stringBody "application/text" hostContents
+                                            , expect = Http.expectWhatever Open6WroteHost
+                                            }
+                                        )
 
                 --( SectionsInterpreter.evaluateFullSource sourceFile defaultViewersFile project model
                 _ ->
-                    handleTextError model "Missing source or default viewers file or source checksum or inference project at calculation. They should always be filled at this point."
+                    handleTextError model "Open5AttemptCalculation" "Missing source or default viewers file or source checksum or inference project at calculation. They should always be filled at this point."
 
         Open6WroteHost _ ->
             pure model
@@ -567,7 +597,7 @@ update msg model =
                     )
 
                 Err error ->
-                    handleHtmlError model error "GotList"
+                    handleHtmlError model "GotList" error
 
         InteractiveUpdated names value ->
             let
@@ -655,7 +685,7 @@ update msg model =
                         |> add
                             (Http.get
                                 { url = "/_x/read/pages/" ++ fileName
-                                , expect = Http.expectString Open2FetchedFile
+                                , expect = Http.expectString (Open2FetchedFile (FileName fileName))
                                 }
                             )
 
@@ -752,39 +782,68 @@ toHttpError response =
 
 
 requestPage : FileName -> Cmd FrontendMsg
-requestPage (FileName fileName) =
+requestPage ((FileName fileNameText) as fileName) =
     Http.get
-        { url = "/_x/read/pages/" ++ fileName
-        , expect = Http.expectString Open2FetchedFile
+        { url = "/_x/read/pages/" ++ fileNameText
+        , expect = Http.expectString (Open2FetchedFile fileName)
         }
 
 
-handleHtmlError : FrontendModel -> Http.Error -> String -> ( FrontendModel, Cmd msg )
-handleHtmlError model error comment =
+handleHtmlError : FrontendModel -> String -> Http.Error -> ( FrontendModel, Cmd msg )
+handleHtmlError model stepName error =
     ( { model
-        | error =
-            comment
+        | errors =
+            (stepName
                 ++ ": "
                 ++ httpErrorToString error
+            )
+                :: model.errors
       }
     , Cmd.none
     )
 
 
-handleTextError : FrontendModel -> String -> ( FrontendModel, Cmd msg )
-handleTextError model text =
+handleTextError : FrontendModel -> String -> String -> ( FrontendModel, Cmd msg )
+handleTextError model stepName text =
     ( { model
-        | error =
-            text
+        | errors =
+            (stepName
+                ++ ": "
+                ++ text
+            )
+                :: model.errors
       }
     , Cmd.none
     )
 
 
-handleError : FrontendModel -> Error -> ( FrontendModel, Cmd msg )
-handleError model error =
+handleTextErrors : FrontendModel -> String -> List String -> ( FrontendModel, Cmd msg )
+handleTextErrors model stepName texts =
     ( { model
-        | error = errorToString error
+        | errors =
+            (texts
+                |> List.map
+                    (\text ->
+                        stepName
+                            ++ ": "
+                            ++ text
+                    )
+            )
+                ++ model.errors
+      }
+    , Cmd.none
+    )
+
+
+handleError : FrontendModel -> String -> Error -> ( FrontendModel, Cmd msg )
+handleError model stepName error =
+    ( { model
+        | errors =
+            (stepName
+                ++ ": "
+                ++ errorToString error
+            )
+                :: model.errors
       }
     , Cmd.none
     )
@@ -881,7 +940,7 @@ view model =
                     , Element.paddingEach { defaultPadding | bottom = 20 }
                     ]
                     (Element.text "elm-clerk")
-                    :: viewError model.error
+                    :: viewErrors model.errors
                     ++ (Element.column [ Element.spacing 4 ] (model.fileList |> List.map viewFileListItem)
                             |> Element.el [ Element.paddingXY 0 4 ]
                             |> List.singleton
@@ -891,7 +950,7 @@ view model =
                     --        |> Maybe.withDefault []
                     --        |> List.map (\source -> viewCode (Code (getHostText source model.functions model.constants)))
                     --   )
-                    ++ (case ( model.sourceFile, model.currentFileName, model.error ) of
+                    ++ (case ( model.sourceFile, model.currentFileName, model.errors ) of
                             ( Just _, _, _ ) ->
                                 model.sections
                                     |> List.map
@@ -918,7 +977,7 @@ view model =
                                     )
                                 ]
 
-                            ( _, _, "" ) ->
+                            ( _, _, [] ) ->
                                 [ Element.el
                                     [ Font.family
                                         [ Font.typeface "Quicksand"
@@ -1142,14 +1201,9 @@ viewCode =
         )
 
 
-viewError : String -> List (Element FrontendMsg)
-viewError error =
-    case error of
-        "" ->
-            []
-
-        _ ->
-            String.split "\n" error |> List.map OutputError |> List.map viewOutputError
+viewErrors : List String -> List (Element FrontendMsg)
+viewErrors errors =
+    errors |> List.map OutputError |> List.map viewOutputError
 
 
 viewOutputValue : OutputValue -> Element FrontendMsg
