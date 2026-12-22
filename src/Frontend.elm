@@ -620,7 +620,7 @@ update msg model =
               }
             , Cmd.batch
                 [ sendToBackend (InteractivesToBackend newInteractives)
-                , notifyIn (ReloadFunction functionName requestIndex) 400
+                , notifyIn (ReloadFunction functionName requestIndex) 100
                 ]
             )
 
@@ -721,7 +721,7 @@ updateFromBackend msg model =
                             }
 
                     Nothing ->
-                        Cmd.none
+                        Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder }
                 ]
             )
 
