@@ -176,7 +176,7 @@ interactiveElementChar =
                 |> Result.map Kernel.char.toValue
                 |> Result.mapError OutputError
     in
-    { key = TypeName "Char"
+    { key = TypeName "Char.Char"
     , conversion = conversion
     , element = viewTextInput "Char"
     }

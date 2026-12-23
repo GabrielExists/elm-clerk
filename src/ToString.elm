@@ -10,7 +10,7 @@ import Eval.Types
 import Http
 import InterpreterTypes exposing (Error(..), EvalErrorData, PartiallyAppliedFunction(..), Value(..))
 import Parser exposing (DeadEnd)
-import Types exposing (Checksum(..), FileName(..), FunctionName(..), ParameterName(..))
+import Types exposing (Checksum(..), FileName(..), FilePath(..), FunctionName(..), ParameterName(..))
 import Value
 
 
@@ -506,4 +506,9 @@ unpackChecksum (Checksum text) =
 
 unpackFileName : FileName -> String
 unpackFileName (FileName text) =
+    text
+
+
+unpackFilePath : FilePath -> String
+unpackFilePath (FilePath text) =
     text

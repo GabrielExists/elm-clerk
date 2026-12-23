@@ -15,8 +15,10 @@ import Elm.Syntax.Import exposing (Import)
 import Elm.Syntax.Module exposing (Module)
 import Elm.Syntax.Node exposing (Node)
 import Elm.TypeInference
+import Elm.TypeInference.Type
 import Elm.Version
 import FastDict as Dict exposing (Dict)
+import FastSet exposing (Set)
 import Html exposing (Html)
 import Http
 import InterpreterTypes exposing (PartiallyAppliedFunction, Value)
@@ -46,9 +48,14 @@ type alias FrontendModel =
     , depProjectSources : List File
     , depTotalProjectSources : Int
     , depInferenceProject : Maybe Elm.TypeInference.Project
-    , depDisambiguatingFiles : List File
+    , depDisambiguatingRequested : Set String
+    , depDisambiguatingFiles : List ( PackageName, File )
     , depTotalDisambiguating : Int
     }
+
+
+type alias PackageName =
+    Elm.TypeInference.Type.PackageName
 
 
 type Constant
@@ -208,6 +215,12 @@ type FileName
     = FileName String
 
 
+{-| A path to a file relative to the project root
+-}
+type FilePath
+    = FilePath String
+
+
 {-| The checksum of the contents of a page
 -}
 type Checksum
@@ -225,13 +238,13 @@ type FrontendMsg
     | GotList (Result Http.Error (List String))
     | Startup3FetchedFile (Result Http.Error String)
     | Startup4FetchedElmJson (Result Http.Error Elm.Project.Project)
-    | Startup5FetchedDependency (Result Http.Error DependencyBundle)
-    | Startup5FetchedProjectSource FileName (Result Http.Error File)
+    | Startup5FetchedDependency String (Result Http.Error DependencyBundle)
+    | Startup5FetchedProjectSource FilePath (Result Http.Error File)
     | Startup6FetchedDefaults (Result Http.Error String)
     | Open1FileName FileName
     | Open2FetchedFile FileName (Result Http.Error String)
     | Open3CreateProject
-    | Open4FetchedDisambiguatingFile FileName (Result Http.Error File)
+    | Open4FetchedDisambiguatingFile PackageName FilePath (Result Http.Error File)
     | Open5CreateSelections
     | Open6WroteHost (Result Http.Error ())
     | InteractiveUpdated ( FunctionName, ParameterName ) RawInteractiveValue

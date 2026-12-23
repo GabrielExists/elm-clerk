@@ -11,12 +11,13 @@ import Elm.TypeInference
 import Elm.Version exposing (Version)
 import Hash
 import InterpreterTypes exposing (Env, Error(..), Eval, PartiallyAppliedFunction(..), Value(..))
+import List.MyExtra
 import Parser exposing (DeadEnd)
 import ParserFast
 import Result.MyExtra
 import Selection
 import ToString exposing (unpackChecksum, unpackFileName)
-import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSections, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), PackageName, ParameterName(..), RawInteractiveValue(..), Section(..), Selection, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import Utilities exposing (makeChecksum)
 
 
@@ -88,20 +89,62 @@ makeFile (FullCode source) =
 
 dependencyNameToString : ( Elm.Package.Name, Elm.Version.Version ) -> String
 dependencyNameToString ( name, version ) =
-    Elm.Package.toString name ++ Elm.Version.toString version
+    Elm.Package.toString name ++ "@" ++ Elm.Version.toString version
 
 
-maybeProject : List File -> List Elm.TypeInference.Dependency -> Deps Version -> Result Error Elm.TypeInference.Project
-maybeProject projectSourceFiles dependencies directDependencies =
+maybeProject : List File -> List Elm.TypeInference.Dependency -> Deps Version -> List ( PackageName, File ) -> Result Error Elm.TypeInference.Project
+maybeProject projectSourceFiles dependencies directDependencies depDisambiguatingFiles =
     let
         directDependencyNames : List String
         directDependencyNames =
             directDependencies |> List.map Tuple.first |> List.map Elm.Package.toString
+
+        disambiguatingDict : SlowDict.Dict PackageName (List File)
+        disambiguatingDict =
+            List.MyExtra.groupBy Tuple.first depDisambiguatingFiles
+                |> List.map (\( packageName, files ) -> ( packageName, List.map Tuple.second files ))
+                |> SlowDict.fromList
     in
     Elm.TypeInference.init
-        { directDependencies = [ "elm/core", "elm/html", "elmcraft/core-extra" ]
-        , allDependencies = dependencies
-        , sourcesToResolveAmbiguity = SlowDict.empty
+        { --directDependencies = Debug.log "directDependencyNames" directDependencyNames --[ "elm/core", "elm/html", "elmcraft/core-extra", "GabrielExists/elm-clerk" ]
+          directDependencies =
+            [ "Evelios/elm-hash"
+            , "Janiczek/elm-syntax-type-inference"
+            , "dillonkearns/elm-markdown"
+            , "elm/browser"
+            , "elm/bytes"
+            , "elm/core"
+            , "elm/html"
+            , "elm/http"
+            , "elm/json"
+            , "elm/parser"
+            , "elm/project-metadata-utils"
+            , "elm/regex"
+            , "elm/url"
+            , "elm/virtual-dom"
+            , "elmcraft/core-extra"
+
+            --, "jmpavlick/elm-ui-markdown"
+            , "lamdera/codecs"
+            , "lamdera/core"
+
+            --, "mdgriffith/elm-codegen"
+            --, "mdgriffith/elm-ui"
+            , "micahhahn/elm-safe-recursion"
+
+            --, "miniBill/elm-fast-dict"
+            , "miniBill/elm-rope"
+            , "miniBill/elm-unicode"
+            , "rtfeldman/elm-hex"
+            , "stil4m/elm-syntax"
+
+            --, "terezka/elm-charts"
+            , "the-sett/elm-pretty-printer"
+            , "the-sett/elm-syntax-dsl"
+            , "GabrielExists/elm-clerk"
+            ]
+        , allDependencies = Debug.log "dependencies" dependencies
+        , sourcesToResolveAmbiguity = disambiguatingDict
         , projectPackageName = Nothing
         , projectFiles = projectSourceFiles
         }

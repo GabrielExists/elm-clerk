@@ -25,6 +25,7 @@ import Elm.TypeInference
 import Elm.TypeInference.ProjectError exposing (ProjectError(..))
 import Elm.Version
 import FastDict as Dict exposing (Dict)
+import FastSet as Set
 import GetHostText exposing (dependencyNameToString, getHostText, maybeProject)
 import Hash
 import Host
@@ -43,13 +44,14 @@ import Markdown.Parser
 import Markdown.Renderer
 import Markdown.Renderer.ElmUi
 import Maybe.Extra
+import Result.Extra
 import Result.MyExtra
 import SectionsHost exposing (generateOutputHost)
 import SectionsInterpreter exposing (makeInputCommentSection)
 import Selection
 import Task exposing (Task)
-import ToString exposing (errorToString, httpErrorToString, unpackChecksum, unpackFileName, unpackFunctionName)
-import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), ParameterName(..), RawInteractiveValue(..), Section(..), Selection, Selections, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
+import ToString exposing (errorToString, httpErrorToString, unpackChecksum, unpackFileName, unpackFilePath, unpackFunctionName)
+import Types exposing (BackendMsg(..), Checksum(..), ClerkFile, Code(..), Constant, DependencyBundle, DependencyName, FileName(..), FilePath(..), FrontendModel, FrontendMsg(..), FullCode(..), Function, FunctionName(..), IdDict, InputSection(..), InputSections, InteractiveElement, Interactives(..), Markdown(..), Output, OutputError(..), OutputValue(..), PackageName, ParameterName(..), RawInteractiveValue(..), Section(..), Selection, Selections, ToBackend(..), ToFrontend(..), TypeName(..), Viewer)
 import UI.Source as Source
 import Url
 import Utilities exposing (checksumEqual, makeChecksum)
@@ -98,6 +100,7 @@ init _ key =
       , depProjectSources = []
       , depTotalDisambiguating = 0
       , depDisambiguatingFiles = []
+      , depDisambiguatingRequested = Set.empty
       , depInferenceProject = Nothing
       }
     , Cmd.batch
@@ -173,27 +176,32 @@ update msg model =
                                 --        ++ "/"
                                 --        ++ Elm.Version.toString version
                                 --        ++ "/docs.json"
-                                makeUrl : ( ( Elm.Package.Name, Elm.Version.Version ), String ) -> String
-                                makeUrl ( ( name, version ), fileName ) =
-                                    "/_x/read/elm-stuff/libraries/"
-                                        ++ Elm.Package.toString name
-                                        ++ "/"
-                                        ++ Elm.Version.toString version
-                                        ++ "/"
-                                        ++ fileName
+                                makeUrl : Maybe String -> ( ( Elm.Package.Name, Elm.Version.Version ), String ) -> String
+                                makeUrl maybeCustomPath ( ( name, version ), fileName ) =
+                                    case maybeCustomPath of
+                                        Just customPath ->
+                                            "/_x/read/" ++ customPath ++ fileName
+
+                                        Nothing ->
+                                            "/_x/read/elm-stuff/libraries/"
+                                                ++ Elm.Package.toString name
+                                                ++ "/"
+                                                ++ Elm.Version.toString version
+                                                ++ "/"
+                                                ++ fileName
 
                                 --"docs.json"
-                                makeRequest : DependencyName -> ( String, Task Http.Error DependencyBundle )
-                                makeRequest name =
+                                makeRequest : Maybe String -> DependencyName -> ( String, Task Http.Error DependencyBundle )
+                                makeRequest customPath name =
                                     ( dependencyNameToString name
                                     , Task.map2 (\a b -> { name = name, project = a, docs = b })
                                         (httpTaskGet
-                                            { url = makeUrl ( name, "elm.json" )
+                                            { url = makeUrl customPath ( name, "elm.json" )
                                             , resolver = jsonResolver Elm.Project.decoder
                                             }
                                         )
                                         (httpTaskGet
-                                            { url = makeUrl ( name, "docs.json" )
+                                            { url = makeUrl customPath ( name, "docs.json" )
                                             , resolver = jsonResolver (Json.Decode.list Elm.Docs.decoder)
                                             }
                                         )
@@ -202,14 +210,23 @@ update msg model =
                                 dependencyCmds : List (Cmd FrontendMsg)
                                 dependencyCmds =
                                     List.concat [ depsDirect, depsIndirect ]
-                                        |> List.map makeRequest
+                                        |> List.map (makeRequest Nothing)
+                                        |> List.append
+                                            (Maybe.map2
+                                                Tuple.pair
+                                                (Elm.Package.fromString "GabrieExists/elm-clerk")
+                                                (Elm.Version.fromTuple ( 0, 0, 1 ))
+                                                |> Maybe.map (makeRequest (Just ""))
+                                                |> Maybe.map List.singleton
+                                                |> Maybe.withDefault []
+                                            )
                                         |> List.MyExtra.deduplicateByKey Tuple.first
-                                        |> List.map Tuple.second
-                                        |> List.map (\task -> task |> Task.attempt Startup5FetchedDependency)
+                                        |> List.map (\( name, task ) -> task |> Task.attempt (Startup5FetchedDependency name))
 
                                 projectSourceCmds : List (Cmd FrontendMsg)
                                 projectSourceCmds =
                                     projectSourceFileNames
+                                        |> List.map FilePath
                                         |> List.map (taskRequestFileToFile Startup5FetchedProjectSource)
                             in
                             ( { model
@@ -227,7 +244,7 @@ update msg model =
                 Err error ->
                     handleHtmlError model "Startup4FetchedElmJson" error
 
-        Startup5FetchedDependency result ->
+        Startup5FetchedDependency dependencyName result ->
             case result of
                 Ok dependency ->
                     let
@@ -259,7 +276,9 @@ update msg model =
                 Err error ->
                     { model
                         | errors =
-                            ("Startup5FetchedDependency: Failed reading dependencies: "
+                            ("Startup5FetchedDependency: Failed reading dependency "
+                                ++ dependencyName
+                                ++ ": "
                                 ++ httpErrorToString error
                                 ++ "\nHave you run prepare.py to put your dependencies in the elm-stuff folder?"
                             )
@@ -267,7 +286,7 @@ update msg model =
                     }
                         |> pure
 
-        Startup5FetchedProjectSource fileName result ->
+        Startup5FetchedProjectSource filePath result ->
             case result of
                 Ok projectSource ->
                     let
@@ -300,7 +319,7 @@ update msg model =
                     { model
                         | errors =
                             ("Startup5FetchedProjectSource: Failed reading project source when reading "
-                                ++ unpackFileName fileName
+                                ++ unpackFilePath filePath
                                 ++ ": "
                                 ++ httpErrorToString error
                                 ++ "\nCheck the paths at the bottom of Frontend.elm"
@@ -329,9 +348,7 @@ update msg model =
                     handleHtmlError model "Startup6FetchedDefaults" error
 
         Open1FileName fileName ->
-            ( { model
-                | outputs = IdDict.clear model.outputs
-              }
+            ( model
             , requestPage fileName
             )
 
@@ -414,7 +431,7 @@ update msg model =
 
                                 projectResult : Result Error Elm.TypeInference.Project
                                 projectResult =
-                                    maybeProject model.depProjectSources dependencies mainProjectJson.depsDirect
+                                    maybeProject model.depProjectSources dependencies mainProjectJson.depsDirect model.depDisambiguatingFiles
                             in
                             case projectResult of
                                 Ok project ->
@@ -423,6 +440,7 @@ update msg model =
                                             pure
                                                 { model
                                                     | depInferenceProject = Just project
+                                                    , errors = "Got ok project!" :: model.errors
                                                 }
                                     in
                                     case model.currentFileName of
@@ -440,72 +458,107 @@ update msg model =
                                 --
                                 -- Full error: Open3: Need package sources { chain-partners/elm-bignum = [src/Integer.elm], danhandrea/elm-time-extra = [src/Day.elm, src/Hour.elm, src/Millis.elm, src/Minute.elm, src/Second.elm, src/Year.elm], dillonkearns/elm-markdown = [src/Markdown/HtmlRenderer.elm], elm/url = [src/Url/Parser/Internal.elm], mdgriffith/elm-codegen = [src/Internal/Arg.elm, src/Internal/Branch.elm, src/Internal/Compiler.elm], mdgriffith/elm-ui = [src/Element.elm, src/Internal/Model.elm], miniBill/elm-fast-dict = [src/Internal.elm], stil4m/elm-syntax = [src/Elm/Internal/RawFile.elm], terezka/elm-charts = [src/Chart.elm, src/Internal/Coordinates.elm, src/Internal/Events.elm, src/Internal/Helpers.elm, src/Internal/Item.elm, src/Internal/Many.elm, src/Internal/Property.elm, src/Internal/Svg.elm], the-sett/elm-pretty-printer = [src/Internals.elm], the-sett/elm-syntax-dsl = [src/Elm/Comments.elm] }
                                 --
-                                --Err (InferenceProjectError (NeedPackageSources requestedFiles)) ->
-                                --    let
-                                --        packageToVersion : Dict String String
-                                --        packageToVersion =
-                                --            (mainProjectJson.depsDirect ++ mainProjectJson.depsIndirect)
-                                --                |> List.map (\( first, second ) -> ( Elm.Package.toString first, Elm.Version.toString second ))
-                                --                |> Dict.fromList
-                                --
-                                --        ( disambiguatingErrors, disambiguatingCmds ) =
-                                --            requestedFiles
-                                --                |> SlowDict.toList
-                                --                |> List.concatMap (\( packageName, fileNames ) -> List.map (Tuple.pair packageName) fileNames)
-                                --                |> List.map
-                                --                    (\( packageName, fileName ) ->
-                                --                        Dict.get packageName packageToVersion
-                                --                            |> Result.fromMaybe ("Couldn't find version for " ++ packageName ++ " in dependencies.")
-                                --                            |> Result.map
-                                --                                (\version ->
-                                --                                    "elm-stuff/libraries/"
-                                --                                        ++ packageName
-                                --                                        ++ "/"
-                                --                                        ++ version
-                                --                                        ++ "/"
-                                --                                        ++ fileName
-                                --                                )
-                                --                            |> Result.map (taskRequestFileToFile Open4FetchedDisambiguatingFile)
-                                --                    )
-                                --                |> Result.MyExtra.collectBoth
-                                --
-                                --        newModel : Model
-                                --        newModel =
-                                --            { model
-                                --                | dependencies = []
-                                --                , depTotalDisambiguating = model.depTotalDisambiguating + List.length disambiguatingCmds
-                                --            }
-                                --    in
-                                --    if List.isEmpty disambiguatingErrors then
-                                --        ( newModel, disambiguatingCmds |> Cmd.batch )
-                                --
-                                --    else
-                                --        ( { newModel
-                                --            | errors = List.map (\error -> "Open3CreateSelections: " ++ error) disambiguatingErrors ++ newModel.errors
-                                --          }
-                                --        , disambiguatingCmds |> Cmd.batch
-                                --        )
+                                Err ((InferenceProjectError (NeedPackageSources requestedFiles)) as error) ->
+                                    let
+                                        packageToVersion : Dict String String
+                                        packageToVersion =
+                                            (mainProjectJson.depsDirect ++ mainProjectJson.depsIndirect)
+                                                |> List.map (\( first, second ) -> ( Elm.Package.toString first, Elm.Version.toString second ))
+                                                |> Dict.fromList
+
+                                        requestedPaths : List (Result String ( String, FilePath ))
+                                        requestedPaths =
+                                            requestedFiles
+                                                |> SlowDict.toList
+                                                |> List.concatMap (\( packageName, fileNames ) -> List.map (Tuple.pair packageName) fileNames)
+                                                |> List.map
+                                                    (\( packageName, fileName ) ->
+                                                        Dict.get packageName packageToVersion
+                                                            |> Result.fromMaybe ("Couldn't find version for " ++ packageName ++ " in dependencies.")
+                                                            |> Result.map
+                                                                (\version ->
+                                                                    ( packageName
+                                                                    , "elm-stuff/libraries/"
+                                                                        ++ packageName
+                                                                        ++ "/"
+                                                                        ++ version
+                                                                        ++ "/"
+                                                                        ++ fileName
+                                                                        |> FilePath
+                                                                    )
+                                                                )
+                                                    )
+                                                |> List.filter
+                                                    (\pair ->
+                                                        pair
+                                                            |> Result.map (\( _, filePath ) -> Set.member (unpackFilePath filePath) model.depDisambiguatingRequested)
+                                                            |> Result.map not
+                                                            |> Result.withDefault True
+                                                    )
+
+                                        ( disambiguatingErrors, disambiguatingCmds ) =
+                                            requestedPaths
+                                                |> List.map
+                                                    (Result.map (\( packageName, filePath ) -> taskRequestFileToFile (Open4FetchedDisambiguatingFile packageName) filePath))
+                                                |> Result.MyExtra.collectBoth
+
+                                        newRequestedPaths : List String
+                                        newRequestedPaths =
+                                            requestedPaths
+                                                |> List.filterMap Result.toMaybe
+                                                |> List.map Tuple.second
+                                                |> List.map unpackFilePath
+
+                                        newModel : Model
+                                        newModel =
+                                            { model
+                                                | depTotalDisambiguating = model.depTotalDisambiguating + List.length disambiguatingCmds
+                                                , depDisambiguatingRequested = Set.union model.depDisambiguatingRequested (Set.fromList newRequestedPaths)
+                                                , errors = disambiguatingErrors ++ model.errors
+                                            }
+                                    in
+                                    if List.isEmpty disambiguatingCmds then
+                                        pure { newModel | errors = ("Open3CreateSelections sending: " ++ errorToString error) :: newModel.errors }
+
+                                    else
+                                        ( newModel
+                                          --{ newModel
+                                          --| errors = "Requesting disambiguations!" :: newModel.errors
+                                          --}
+                                        , disambiguatingCmds |> Cmd.batch
+                                        )
+
                                 Err error ->
-                                    ( { model
-                                        | errors = ("Open3CreateSelections: " ++ errorToString error) :: model.errors
-                                      }
-                                    , Cmd.none
-                                    )
+                                    pure
+                                        { model
+                                            | errors = ("Open3CreateSelections: " ++ errorToString error) :: model.errors
+                                        }
 
                         _ ->
                             { model | errors = "Open3CreateSelections: Tried to make selections when there was no source yet" :: model.errors } |> pure
 
-        Open4FetchedDisambiguatingFile fileName result ->
+        Open4FetchedDisambiguatingFile packageName filePath result ->
             case result of
                 Ok newFile ->
                     let
-                        newDisambiguating : List Elm.Syntax.File.File
+                        newDisambiguating : List ( Types.PackageName, Elm.Syntax.File.File )
                         newDisambiguating =
-                            newFile :: model.depDisambiguatingFiles
+                            ( packageName, newFile )
+                                :: model.depDisambiguatingFiles
 
                         newModel : Model
                         newModel =
-                            { model | depDisambiguatingFiles = newDisambiguating }
+                            { model
+                                | depDisambiguatingFiles = newDisambiguating
+
+                                --, errors =
+                                --    ("Receiving file, for package  "
+                                --        ++ packageName
+                                --        ++ ", from path "
+                                --        ++ unpackFilePath filePath
+                                --    )
+                                --        :: model.errors
+                            }
                     in
                     if List.length newModel.depDisambiguatingFiles == newModel.depTotalDisambiguating then
                         pure newModel
@@ -518,8 +571,10 @@ update msg model =
                 Err error ->
                     { model
                         | errors =
-                            ("Open4FetchedDisambiguatingFile: Failed reading project source when reading "
-                                ++ unpackFileName fileName
+                            ("Open4FetchedDisambiguatingFile: Failed reading project source when reading file "
+                                ++ unpackFilePath filePath
+                                ++ " for package "
+                                ++ packageName
                                 ++ ": "
                                 ++ httpErrorToString error
                                 ++ "We couldn't read one of the sources typeinference requested"
@@ -545,7 +600,7 @@ update msg model =
                         Ok project ->
                             case Selection.makeDeclarationSelections sourceFile defaultViewersFile project of
                                 Err error ->
-                                    handleError model "Open5CreateSelections" error
+                                    handleError model "Open5CreateSelections make " error
 
                                 Ok maybeSelections ->
                                     let
@@ -882,10 +937,10 @@ calculateOutput runOnHost interactives functions ((FunctionName functionNameStri
             OutputError "No function stored with this name! This is an internal error." |> Err
 
 
-taskRequestFileToFile : (FileName -> Result Http.Error Elm.Syntax.File.File -> msg) -> String -> Cmd msg
-taskRequestFileToFile command name =
+taskRequestFileToFile : (FilePath -> Result Http.Error Elm.Syntax.File.File -> msg) -> FilePath -> Cmd msg
+taskRequestFileToFile command path =
     httpTaskGet
-        { url = "/_x/read/" ++ name
+        { url = "/_x/read/" ++ unpackFilePath path
         , resolver = textResolver
         }
         |> Task.andThen
@@ -903,7 +958,7 @@ taskRequestFileToFile command name =
                     Err err ->
                         Task.fail err
             )
-        |> Task.attempt (command (FileName name))
+        |> Task.attempt (command path)
 
 
 
@@ -1295,42 +1350,46 @@ monospace =
 
 projectSourceFileNames : List String
 projectSourceFileNames =
-    [ "src/Backend.elm"
-    , "src/Boundary.elm"
-    , "src/ClerkFile.elm"
-    , "src/Common.elm"
-    , "src/Frontend.elm"
-    , "src/GetHostText.elm"
-    , "src/HostFunctions.elm"
-    , "src/HostReference.elm"
-    , "src/IdDict.elm"
-    , "src/Interactives.elm"
-    , "src/SectionsHost.elm"
-    , "src/SectionsInterpreter.elm"
-    , "src/Selection.elm"
-    , "src/TestHost.elm"
-    , "src/ToString.elm"
-    , "src/Types.elm"
-    , "src/Utilities.elm"
-    , "vendor/elm-interpreter/src/Environment.elm"
-    , "vendor/elm-interpreter/src/Eval.elm"
-    , "vendor/elm-interpreter/src/EvalResult.elm"
-    , "vendor/elm-interpreter/src/InterpreterTypes.elm"
-    , "vendor/elm-interpreter/src/Kernel.elm"
-    , "vendor/elm-interpreter/src/Syntax.elm"
-    , "vendor/elm-interpreter/src/TopologicalSort.elm"
-    , "vendor/elm-interpreter/src/UI.elm"
-    , "vendor/elm-interpreter/src/Value.elm"
-    , "vendor/elm-interpreter/src/Eval/Expression.elm"
-    , "vendor/elm-interpreter/src/Eval/Module.elm"
-    , "vendor/elm-interpreter/src/Eval/Types.elm"
-    , "vendor/elm-interpreter/src/Expression/Extra.elm"
-    , "vendor/elm-interpreter/src/Kernel/Debug.elm"
-    , "vendor/elm-interpreter/src/Kernel/Html.elm"
-    , "vendor/elm-interpreter/src/Kernel/JsArray.elm"
-    , "vendor/elm-interpreter/src/Kernel/String.elm"
-    , "vendor/elm-interpreter/src/Kernel/Utils.elm"
-    , "vendor/elm-interpreter/src/List/MyExtra.elm"
-    , "vendor/elm-interpreter/src/UI/Source.elm"
-    , "vendor/elm-interpreter/src/UI/Theme.elm"
-    ]
+    []
+
+
+
+--[ "src/Backend.elm"
+--, "src/Boundary.elm"
+--, "src/ClerkFile.elm"
+--, "src/Common.elm"
+--, "src/Frontend.elm"
+--, "src/GetHostText.elm"
+--, "src/HostFunctions.elm"
+--, "src/HostReference.elm"
+--, "src/IdDict.elm"
+--, "src/Interactives.elm"
+--, "src/SectionsHost.elm"
+--, "src/SectionsInterpreter.elm"
+--, "src/Selection.elm"
+--, "src/TestHost.elm"
+--, "src/ToString.elm"
+--, "src/Types.elm"
+--, "src/Utilities.elm"
+--, "vendor/elm-interpreter/src/Environment.elm"
+--, "vendor/elm-interpreter/src/Eval.elm"
+--, "vendor/elm-interpreter/src/EvalResult.elm"
+--, "vendor/elm-interpreter/src/InterpreterTypes.elm"
+--, "vendor/elm-interpreter/src/Kernel.elm"
+--, "vendor/elm-interpreter/src/Syntax.elm"
+--, "vendor/elm-interpreter/src/TopologicalSort.elm"
+--, "vendor/elm-interpreter/src/UI.elm"
+--, "vendor/elm-interpreter/src/Value.elm"
+--, "vendor/elm-interpreter/src/Eval/Expression.elm"
+--, "vendor/elm-interpreter/src/Eval/Module.elm"
+--, "vendor/elm-interpreter/src/Eval/Types.elm"
+--, "vendor/elm-interpreter/src/Expression/Extra.elm"
+--, "vendor/elm-interpreter/src/Kernel/Debug.elm"
+--, "vendor/elm-interpreter/src/Kernel/Html.elm"
+--, "vendor/elm-interpreter/src/Kernel/JsArray.elm"
+--, "vendor/elm-interpreter/src/Kernel/String.elm"
+--, "vendor/elm-interpreter/src/Kernel/Utils.elm"
+--, "vendor/elm-interpreter/src/List/MyExtra.elm"
+--, "vendor/elm-interpreter/src/UI/Source.elm"
+--, "vendor/elm-interpreter/src/UI/Theme.elm"
+--]
