@@ -235,12 +235,12 @@ type FrontendMsg
     = UrlClicked UrlRequest
     | UrlChanged Url
     | NoOpFrontendMsg
-    | GotList (Result Http.Error (List String))
-    | Startup3FetchedFile (Result Http.Error String)
-    | Startup4FetchedElmJson (Result Http.Error Elm.Project.Project)
-    | Startup5FetchedDependency String (Result Http.Error DependencyBundle)
-    | Startup5FetchedProjectSource FilePath (Result Http.Error File)
-    | Startup6FetchedDefaults (Result Http.Error String)
+    | Startup1GotList (Result Http.Error (List String))
+    | Startup4FetchedFile (Result Http.Error String)
+    | Startup5FetchedElmJson (Result Http.Error Elm.Project.Project)
+    | Startup6FetchedDependency String (Result Http.Error DependencyBundle)
+    | Startup6FetchedProjectSource FilePath (Result Http.Error File)
+    | Startup7FetchedDefaults (Result Http.Error String)
     | Open1FileName FileName
     | Open2FetchedFile FileName (Result Http.Error String)
     | Open3CreateProject
@@ -259,7 +259,7 @@ type ToBackend
     = NoOpToBackend
     | InteractivesToBackend Interactives
     | NewScrollToBackend Float
-    | Startup1RequestStored
+    | Startup2RequestStored
 
 
 type BackendMsg
@@ -268,7 +268,7 @@ type BackendMsg
 
 type ToFrontend
     = NoOpToFrontend
-    | Startup2StoredToFrontend { interactives : Interactives, scroll : Float }
+    | Startup3StoredToFrontend { interactives : Interactives, scroll : Float }
 
 
 type Section

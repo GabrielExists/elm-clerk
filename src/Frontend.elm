@@ -27,7 +27,6 @@ import Elm.Version
 import FastDict as Dict exposing (Dict)
 import FastSet as Set
 import GetHostText exposing (dependencyNameToString, getHostText, maybeProject)
-import Hash
 import Host
 import Html
 import Html.Attributes
@@ -43,8 +42,6 @@ import List.MyExtra
 import Markdown.Parser
 import Markdown.Renderer
 import Markdown.Renderer.ElmUi
-import Maybe.Extra
-import Result.Extra
 import Result.MyExtra
 import SectionsHost exposing (generateOutputHost)
 import SectionsInterpreter exposing (makeInputCommentSection)
@@ -106,9 +103,8 @@ init _ key =
     , Cmd.batch
         [ Http.get
             { url = "/_x/list/pages/"
-            , expect = Http.expectJson GotList (Json.Decode.list Json.Decode.string)
+            , expect = Http.expectJson Startup1GotList (Json.Decode.list Json.Decode.string)
             }
-        , sendToBackend Startup1RequestStored
         , notifyIn PollScroll 4000
         , notifyIn PollRefresh 2000
         ]
@@ -136,7 +132,7 @@ update msg model =
         NoOpFrontendMsg ->
             pure model
 
-        Startup3FetchedFile result ->
+        Startup4FetchedFile result ->
             case result of
                 Ok source ->
                     case parseFile (FullCode source) of
@@ -148,7 +144,7 @@ update msg model =
                                     , sourceChecksum = source |> FullCode |> makeChecksum |> Just
                                 }
                                 |> add
-                                    (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
+                                    (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup5FetchedElmJson Elm.Project.decoder })
 
                         Err deadEnds ->
                             deadEnds
@@ -156,14 +152,14 @@ update msg model =
                                 |> String.join "\n"
                                 |> handleTextError model "Startup3FetchedFile"
                                 |> add
-                                    (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
+                                    (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup5FetchedElmJson Elm.Project.decoder })
 
                 Err error ->
                     handleHtmlError model "Startup3FetchedFile" error
                         |> add
-                            (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder })
+                            (Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup5FetchedElmJson Elm.Project.decoder })
 
-        Startup4FetchedElmJson result ->
+        Startup5FetchedElmJson result ->
             case result of
                 Ok project ->
                     case project of
@@ -207,13 +203,21 @@ update msg model =
                                     List.concat [ depsDirect, depsIndirect ]
                                         |> List.map makeRequest
                                         |> List.MyExtra.deduplicateByKey Tuple.first
-                                        |> List.map (\( name, task ) -> task |> Task.attempt (Startup5FetchedDependency name))
+                                        |> List.map (\( name, task ) -> task |> Task.attempt (Startup6FetchedDependency name))
 
                                 projectSourceCmds : List (Cmd FrontendMsg)
                                 projectSourceCmds =
+                                    let
+                                        pages =
+                                            model.fileList
+                                                |> List.map unpackFileName
+                                                |> List.map (String.append "pages/")
+                                                |> List.map FilePath
+                                    in
                                     projectSourceFileNames
                                         |> List.map FilePath
-                                        |> List.map (taskRequestFileToFile Startup5FetchedProjectSource)
+                                        |> List.append pages
+                                        |> List.map (taskRequestFileToFile Startup6FetchedProjectSource)
                             in
                             ( { model
                                 | dependencies = []
@@ -230,7 +234,7 @@ update msg model =
                 Err error ->
                     handleHtmlError model "Startup4FetchedElmJson" error
 
-        Startup5FetchedDependency dependencyName result ->
+        Startup6FetchedDependency dependencyName result ->
             case result of
                 Ok dependency ->
                     let
@@ -252,7 +256,7 @@ update msg model =
                             |> add
                                 (Http.get
                                     { url = "/_x/read/src/DefaultViewers.elm"
-                                    , expect = Http.expectString Startup6FetchedDefaults
+                                    , expect = Http.expectString Startup7FetchedDefaults
                                     }
                                 )
 
@@ -272,7 +276,7 @@ update msg model =
                     }
                         |> pure
 
-        Startup5FetchedProjectSource filePath result ->
+        Startup6FetchedProjectSource filePath result ->
             case result of
                 Ok projectSource ->
                     let
@@ -294,7 +298,7 @@ update msg model =
                             |> add
                                 (Http.get
                                     { url = "/_x/read/src/DefaultViewers.elm"
-                                    , expect = Http.expectString Startup6FetchedDefaults
+                                    , expect = Http.expectString Startup7FetchedDefaults
                                     }
                                 )
 
@@ -314,7 +318,7 @@ update msg model =
                     }
                         |> pure
 
-        Startup6FetchedDefaults result ->
+        Startup7FetchedDefaults result ->
             case result of
                 Ok defaultViewerText ->
                     case parseFile (FullCode defaultViewerText) of
@@ -618,7 +622,7 @@ update msg model =
         Open6WroteHost _ ->
             pure model
 
-        GotList result ->
+        Startup1GotList result ->
             case result of
                 Ok list ->
                     ( { model
@@ -628,7 +632,7 @@ update msg model =
                                 |> List.filter (\x -> not (String.endsWith "Host.elm" x))
                                 |> List.map FileName
                       }
-                    , Cmd.none
+                    , sendToBackend Startup2RequestStored
                     )
 
                 Err error ->
@@ -741,7 +745,7 @@ updateFromBackend msg model =
         NoOpToFrontend ->
             ( model, Cmd.none )
 
-        Startup2StoredToFrontend { interactives, scroll } ->
+        Startup3StoredToFrontend { interactives, scroll } ->
             ( { model
                 | interactives = interactives
                 , currentFileName = Host.fileName |> Maybe.map FileName
@@ -752,11 +756,11 @@ updateFromBackend msg model =
                     Just currentFileName ->
                         Http.get
                             { url = "/_x/read/pages/" ++ currentFileName
-                            , expect = Http.expectString Startup3FetchedFile
+                            , expect = Http.expectString Startup4FetchedFile
                             }
 
                     Nothing ->
-                        Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup4FetchedElmJson Elm.Project.decoder }
+                        Http.get { url = "/_x/read/elm.json", expect = Http.expectJson Startup5FetchedElmJson Elm.Project.decoder }
                 ]
             )
 
@@ -1347,8 +1351,6 @@ projectSourceFileNames =
     , "src/ToString.elm"
     , "src/Types.elm"
     , "src/Utilities.elm"
-    , "pages/Page4.elm"
-    , "pages/Page5.elm"
     , "vendor/elm-interpreter/src/Environment.elm"
     , "vendor/elm-interpreter/src/Eval.elm"
     , "vendor/elm-interpreter/src/EvalResult.elm"

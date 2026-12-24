@@ -47,10 +47,10 @@ updateFromFrontend _ clientId msg model =
         InteractivesToBackend interactives ->
             pure { model | interactives = interactives }
 
-        Startup1RequestStored ->
+        Startup2RequestStored ->
             ( model
             , sendToFrontend clientId
-                (Startup2StoredToFrontend
+                (Startup3StoredToFrontend
                     { interactives = model.interactives
                     , scroll = model.scroll
                     }
