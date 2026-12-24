@@ -71,22 +71,18 @@ makeAllViewersAndName sourceFile defaultViewersFile project =
 
 
 makeDeclarationSelection : Elm.TypeInference.Project -> IdDict TypeName Elm.Expression -> List String -> Node Declaration -> Maybe ( FunctionName, Result (List String) Selection )
-makeDeclarationSelection project viewers userFileName declaration =
+makeDeclarationSelection project viewers userModuleName declaration =
     case declaration |> Node.value |> extractNameFromDeclarationNode of
         Nothing ->
             Nothing
 
         Just (Node range name) ->
-            case Elm.TypeInference.getType userFileName (Debug.log "range" range) project |> Tuple.first of
+            case Elm.TypeInference.getType userModuleName range project |> Tuple.first of
                 Err error ->
                     Just ( FunctionName name, Err [ Elm.TypeInference.InferError.toString error ] )
 
                 Ok inferredType ->
                     let
-                        inferredTypeType : Elm.TypeInference.Type.Type
-                        inferredTypeType =
-                            inferredType
-
                         annotations : List TypeAnnotation
                         annotations =
                             Elm.TypeInference.Type.toTypeAnnotation inferredType
@@ -100,11 +96,7 @@ makeDeclarationSelection project viewers userFileName declaration =
 
                         maybePairs : Result OutputError ( List ( ParameterName, TypeName ), TypeName )
                         maybePairs =
-                            let
-                                a =
-                                    Debug.log "name" name
-                            in
-                            Debug.log "parseTogether" (Boundary.parseTogetherFromAnnotations (Debug.log "patterns" patterns |> List.map Node.value) annotations)
+                            Boundary.parseTogetherFromAnnotations (Debug.log "patterns" patterns |> List.map Node.value) annotations
 
                         --annotations
                     in
@@ -122,7 +114,7 @@ makeDeclarationSelection project viewers userFileName declaration =
                             in
                             case ( viewerResult, List.concat parameterErrors ) of
                                 ( Ok viewer, [] ) ->
-                                    { userModule = userFileName
+                                    { userModule = userModuleName
                                     , name = FunctionName name
                                     , combiner = combiner
                                     , parameters = parameterSelections
@@ -157,7 +149,7 @@ makeParameterSelection pair =
     let
         typeName : TypeName
         typeName =
-            Debug.log "typeName in parameter selection" (Tuple.second pair)
+            Tuple.second pair
 
         selectorResult : Result String Elm.Expression
         selectorResult =
@@ -236,7 +228,7 @@ makeViewers sourceFile project =
                 Ok dict ->
                     if String.startsWith "viewer" name then
                         case
-                            Elm.TypeInference.getType maybeFileName (Debug.log "folded range" range) (Debug.log "folded project" project) |> Tuple.first
+                            Elm.TypeInference.getType maybeFileName range project |> Tuple.first
                         of
                             Ok inferredType ->
                                 case
@@ -274,9 +266,7 @@ makeViewers sourceFile project =
 
         result : Result Error (IdDict TypeName Elm.Expression)
         result =
-            Debug.log
-                "declarations"
-                declarations
+            declarations
                 |> List.map Node.value
                 |> List.filterMap extractNameFromDeclarationNode
                 |> List.foldr

@@ -3,7 +3,8 @@ module Rule30 exposing (..)
 import Html exposing (Html)
 import Html.Attributes as HA exposing (style)
 import List.Extra
-import List.MyExtra
+import ListMyExtra
+import Page5
 
 
 
@@ -195,7 +196,7 @@ evolvePreset =
 
 evolve : Int -> List (List Int)
 evolve steps =
-    List.MyExtra.iterateN
+    Page5.iterateN
         steps
         (\generation ->
             List.Extra.groupsOfWithStep 3 1 generation
