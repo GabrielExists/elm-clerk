@@ -544,13 +544,14 @@ update msg model =
                         newModel =
                             { model
                                 | depDisambiguatingFiles = newDisambiguating
-                                , errors =
-                                    ("Receiving file, for package  "
-                                        ++ packageName
-                                        ++ ", from path "
-                                        ++ unpackFilePath filePath
-                                    )
-                                        :: model.errors
+
+                                --, errors =
+                                --    ("Receiving file, for package  "
+                                --        ++ packageName
+                                --        ++ ", from path "
+                                --        ++ unpackFilePath filePath
+                                --    )
+                                --        :: model.errors
                             }
                     in
                     if List.length newModel.depDisambiguatingFiles == newModel.depTotalDisambiguating then
@@ -1343,50 +1344,44 @@ monospace =
 
 projectSourceFileNames : List String
 projectSourceFileNames =
-    [ "pages/ListMyExtra.elm"
+    [ "src/Backend.elm"
+    , "src/Boundary.elm"
+    , "src/ClerkFile.elm"
+    , "src/Common.elm"
+    , "src/Frontend.elm"
+    , "src/GetHostText.elm"
+    , "src/HostFunctions.elm"
+    , "src/HostReference.elm"
+    , "src/IdDict.elm"
+    , "src/Interactives.elm"
+    , "src/SectionsHost.elm"
+    , "src/SectionsInterpreter.elm"
+    , "src/Selection.elm"
+    , "src/TestHost.elm"
+    , "src/ToString.elm"
+    , "src/Types.elm"
+    , "src/Utilities.elm"
     , "pages/Page4.elm"
     , "pages/Page5.elm"
-    , "pages/Rule30.elm"
+    , "vendor/elm-interpreter/src/Environment.elm"
+    , "vendor/elm-interpreter/src/Eval.elm"
+    , "vendor/elm-interpreter/src/EvalResult.elm"
+    , "vendor/elm-interpreter/src/InterpreterTypes.elm"
+    , "vendor/elm-interpreter/src/Kernel.elm"
+    , "vendor/elm-interpreter/src/Syntax.elm"
+    , "vendor/elm-interpreter/src/TopologicalSort.elm"
+    , "vendor/elm-interpreter/src/UI.elm"
+    , "vendor/elm-interpreter/src/Value.elm"
+    , "vendor/elm-interpreter/src/Eval/Expression.elm"
+    , "vendor/elm-interpreter/src/Eval/Module.elm"
+    , "vendor/elm-interpreter/src/Eval/Types.elm"
+    , "vendor/elm-interpreter/src/Expression/Extra.elm"
+    , "vendor/elm-interpreter/src/Kernel/Debug.elm"
+    , "vendor/elm-interpreter/src/Kernel/Html.elm"
+    , "vendor/elm-interpreter/src/Kernel/JsArray.elm"
+    , "vendor/elm-interpreter/src/Kernel/String.elm"
+    , "vendor/elm-interpreter/src/Kernel/Utils.elm"
+    , "vendor/elm-interpreter/src/List/MyExtra.elm"
+    , "vendor/elm-interpreter/src/UI/Source.elm"
+    , "vendor/elm-interpreter/src/UI/Theme.elm"
     ]
-
-
-
---[ "src/Backend.elm"
---, "src/Boundary.elm"
---, "src/ClerkFile.elm"
---, "src/Common.elm"
---, "src/Frontend.elm"
---, "src/GetHostText.elm"
---, "src/HostFunctions.elm"
---, "src/HostReference.elm"
---, "src/IdDict.elm"
---, "src/Interactives.elm"
---, "src/SectionsHost.elm"
---, "src/SectionsInterpreter.elm"
---, "src/Selection.elm"
---, "src/TestHost.elm"
---, "src/ToString.elm"
---, "src/Types.elm"
---, "src/Utilities.elm"
---, "vendor/elm-interpreter/src/Environment.elm"
---, "vendor/elm-interpreter/src/Eval.elm"
---, "vendor/elm-interpreter/src/EvalResult.elm"
---, "vendor/elm-interpreter/src/InterpreterTypes.elm"
---, "vendor/elm-interpreter/src/Kernel.elm"
---, "vendor/elm-interpreter/src/Syntax.elm"
---, "vendor/elm-interpreter/src/TopologicalSort.elm"
---, "vendor/elm-interpreter/src/UI.elm"
---, "vendor/elm-interpreter/src/Value.elm"
---, "vendor/elm-interpreter/src/Eval/Expression.elm"
---, "vendor/elm-interpreter/src/Eval/Module.elm"
---, "vendor/elm-interpreter/src/Eval/Types.elm"
---, "vendor/elm-interpreter/src/Expression/Extra.elm"
---, "vendor/elm-interpreter/src/Kernel/Debug.elm"
---, "vendor/elm-interpreter/src/Kernel/Html.elm"
---, "vendor/elm-interpreter/src/Kernel/JsArray.elm"
---, "vendor/elm-interpreter/src/Kernel/String.elm"
---, "vendor/elm-interpreter/src/Kernel/Utils.elm"
---, "vendor/elm-interpreter/src/List/MyExtra.elm"
---, "vendor/elm-interpreter/src/UI/Source.elm"
---, "vendor/elm-interpreter/src/UI/Theme.elm"
---]

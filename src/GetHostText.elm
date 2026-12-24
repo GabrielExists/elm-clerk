@@ -99,12 +99,6 @@ maybeProject projectSourceFiles dependencies directDependencies depDisambiguatin
         directDependencyNames =
             directDependencies |> List.map Tuple.first |> List.map Elm.Package.toString
 
-        groups : List ( PackageName, List ( PackageName, File ) )
-        groups =
-            depDisambiguatingFiles
-                |> List.sortBy Tuple.first
-                |> List.MyExtra.groupBy Tuple.first
-
         disambiguatingDict : SlowDict.Dict PackageName (List File)
         disambiguatingDict =
             depDisambiguatingFiles
@@ -112,49 +106,11 @@ maybeProject projectSourceFiles dependencies directDependencies depDisambiguatin
                 |> List.MyExtra.groupBy Tuple.first
                 |> List.map (\( packageName, files ) -> ( packageName, List.map Tuple.second files ))
                 |> SlowDict.fromList
-
-        c =
-            Debug.log "hellothere2" (groups |> List.map (\( groupName, list ) -> groupName ++ ": " ++ String.fromInt (List.length list)))
-
-        b =
-            Debug.log "hellothere" (disambiguatingDict |> SlowDict.map (\key value -> key ++ ": " ++ String.fromInt (List.length value)))
     in
     Elm.TypeInference.init
-        { --directDependencies = Debug.log "directDependencyNames" directDependencyNames --[ "elm/core", "elm/html", "elmcraft/core-extra", "GabrielExists/elm-clerk" ]
-          directDependencies =
-            [ "Evelios/elm-hash"
-            , "Janiczek/elm-syntax-type-inference"
-            , "dillonkearns/elm-markdown"
-            , "elm/browser"
-            , "elm/bytes"
-            , "elm/core"
-            , "elm/html"
-            , "elm/http"
-            , "elm/json"
-            , "elm/parser"
-            , "elm/project-metadata-utils"
-            , "elm/regex"
-            , "elm/url"
-            , "elm/virtual-dom"
-            , "elmcraft/core-extra"
-            , "jmpavlick/elm-ui-markdown"
-            , "lamdera/codecs"
-            , "lamdera/core"
-            , "mdgriffith/elm-codegen"
-            , "mdgriffith/elm-ui"
-            , "micahhahn/elm-safe-recursion"
-            , "miniBill/elm-fast-dict"
-            , "miniBill/elm-rope"
-            , "miniBill/elm-unicode"
-            , "rtfeldman/elm-hex"
-            , "stil4m/elm-syntax"
-            , "terezka/elm-charts"
-            , "the-sett/elm-pretty-printer"
-            , "the-sett/elm-syntax-dsl"
-            , "GabrielExists/elm-clerk"
-            ]
-        , allDependencies = Debug.log "dependencies" dependencies
-        , sourcesToResolveAmbiguity = Debug.log "disambiguatingDict" disambiguatingDict
+        { directDependencies = directDependencyNames
+        , allDependencies = dependencies
+        , sourcesToResolveAmbiguity = disambiguatingDict
         , projectPackageName = Nothing
         , projectFiles = projectSourceFiles
         }
