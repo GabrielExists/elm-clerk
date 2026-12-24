@@ -1,8 +1,0 @@
-{
-  "name": "GabrielExists/elm-clerk",
-  "summary": "Elm notebook project inspired by the clojure clerk project.",
-  "version": "0.0.1",
-  "exposed-modules": [
-    "List.MyExtra"
-  ]
-}

@@ -1,20 +1,9 @@
 module List.MyExtra exposing (deduplicateByKey, groupBy, iterateN)
 
-{-| Extra functions for lists
-
-@docs deduplicateByKey, groupBy, iterateN
-
--}
-
 import FastSet as Set exposing (Set)
 import List.Extra
 
 
-{-| Groups a list by a key.
-f: A function to determin a key from the element
-list: input collection
-return value: a list of tuples of the key, and all items which yield that key
--}
 groupBy : (a -> b) -> List a -> List ( b, List a )
 groupBy f list =
     list
@@ -22,11 +11,6 @@ groupBy f list =
         |> List.map (\( head, tail ) -> ( f head, head :: tail ))
 
 
-{-| Repeatedly applies a function to a state, and saves every visited state in the output
-n: Number of times to apply the function
-f: function to apply
-x: initial state
--}
 iterateN : Int -> (a -> a) -> a -> List a
 iterateN n f x =
     iterateNHelp n f x [] |> List.reverse

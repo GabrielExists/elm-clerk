@@ -176,32 +176,27 @@ update msg model =
                                 --        ++ "/"
                                 --        ++ Elm.Version.toString version
                                 --        ++ "/docs.json"
-                                makeUrl : Maybe String -> ( ( Elm.Package.Name, Elm.Version.Version ), String ) -> String
-                                makeUrl maybeCustomPath ( ( name, version ), fileName ) =
-                                    case maybeCustomPath of
-                                        Just customPath ->
-                                            "/_x/read/" ++ customPath ++ fileName
-
-                                        Nothing ->
-                                            "/_x/read/elm-stuff/libraries/"
-                                                ++ Elm.Package.toString name
-                                                ++ "/"
-                                                ++ Elm.Version.toString version
-                                                ++ "/"
-                                                ++ fileName
+                                makeUrl : ( ( Elm.Package.Name, Elm.Version.Version ), String ) -> String
+                                makeUrl ( ( name, version ), fileName ) =
+                                    "/_x/read/elm-stuff/libraries/"
+                                        ++ Elm.Package.toString name
+                                        ++ "/"
+                                        ++ Elm.Version.toString version
+                                        ++ "/"
+                                        ++ fileName
 
                                 --"docs.json"
-                                makeRequest : Maybe String -> DependencyName -> ( String, Task Http.Error DependencyBundle )
-                                makeRequest customPath name =
+                                makeRequest : DependencyName -> ( String, Task Http.Error DependencyBundle )
+                                makeRequest name =
                                     ( dependencyNameToString name
                                     , Task.map2 (\a b -> { name = name, project = a, docs = b })
                                         (httpTaskGet
-                                            { url = makeUrl customPath ( name, "elm.json" )
+                                            { url = makeUrl ( name, "elm.json" )
                                             , resolver = jsonResolver Elm.Project.decoder
                                             }
                                         )
                                         (httpTaskGet
-                                            { url = makeUrl customPath ( name, "docs.json" )
+                                            { url = makeUrl ( name, "docs.json" )
                                             , resolver = jsonResolver (Json.Decode.list Elm.Docs.decoder)
                                             }
                                         )
@@ -210,16 +205,7 @@ update msg model =
                                 dependencyCmds : List (Cmd FrontendMsg)
                                 dependencyCmds =
                                     List.concat [ depsDirect, depsIndirect ]
-                                        |> List.map (makeRequest Nothing)
-                                        |> List.append
-                                            (Maybe.map2
-                                                Tuple.pair
-                                                (Elm.Package.fromString "GabrieExists/elm-clerk")
-                                                (Elm.Version.fromTuple ( 0, 0, 1 ))
-                                                |> Maybe.map (makeRequest (Just ""))
-                                                |> Maybe.map List.singleton
-                                                |> Maybe.withDefault []
-                                            )
+                                        |> List.map makeRequest
                                         |> List.MyExtra.deduplicateByKey Tuple.first
                                         |> List.map (\( name, task ) -> task |> Task.attempt (Startup5FetchedDependency name))
 
